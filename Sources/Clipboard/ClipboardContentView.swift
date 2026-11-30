@@ -66,14 +66,13 @@ class ClipboardContentView: NSView, NSCollectionViewDataSource, NSCollectionView
 
         // Images-only toggle
         imagesFilterButton.translatesAutoresizingMaskIntoConstraints = false
-        imagesFilterButton.title = String(localized: "clipboard.filter_images", defaultValue: "Images")
-        imagesFilterButton.image = NSImage(systemSymbolName: "photo", accessibilityDescription: nil)
         imagesFilterButton.imagePosition = .imageLeading
-        imagesFilterButton.setButtonType(.toggle)
+        imagesFilterButton.setButtonType(.pushOnPushOff)
         imagesFilterButton.bezelStyle = .accessoryBarAction
         imagesFilterButton.font = NSFont.systemFont(ofSize: 11)
         imagesFilterButton.target = self
         imagesFilterButton.action = #selector(imagesFilterChanged)
+        updateImagesFilterButton()
 
         // Flow layout
         let layout = NSCollectionViewFlowLayout()
@@ -223,7 +222,24 @@ class ClipboardContentView: NSView, NSCollectionViewDataSource, NSCollectionView
 
     @objc private func imagesFilterChanged() {
         isImagesFilterEnabled = imagesFilterButton.state == .on
+        updateImagesFilterButton()
         reloadEntries()
+    }
+
+    // The bezel alone barely changes when the filter is on, and this style ignores contentTintColor
+    private func updateImagesFilterButton() {
+        let title = String(localized: "clipboard.filter_images", defaultValue: "Images")
+        guard isImagesFilterEnabled else {
+            imagesFilterButton.title = title
+            imagesFilterButton.image = NSImage(systemSymbolName: "photo", accessibilityDescription: nil)
+            return
+        }
+        imagesFilterButton.attributedTitle = NSAttributedString(string: title, attributes: [
+            .foregroundColor: NSColor.controlAccentColor,
+            .font: NSFont.systemFont(ofSize: 11),
+        ])
+        imagesFilterButton.image = NSImage(systemSymbolName: "photo.fill", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(paletteColors: [.controlAccentColor]))
     }
 
     @objc private func clearAllClicked() {

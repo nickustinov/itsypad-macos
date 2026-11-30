@@ -83,7 +83,7 @@ class ShortcutRecorderNSView: NSView {
     var onShortcutRecorded: ((ShortcutKeys, String) -> Void)?
 
     private var monitor: Any?
-    private var tripleTapTimestamps: [String: [Date]] = [:]
+    private var tripleTapDetector = TripleTapDetector()
 
     override var acceptsFirstResponder: Bool { true }
 
@@ -109,21 +109,12 @@ class ShortcutRecorderNSView: NSView {
                 let keyCode = event.keyCode
                 let modifier = ModifierKeyDetection.modifierName(for: keyCode, flags: flags)
 
-                if let mod = modifier {
-                    let now = Date()
-                    var timestamps = self.tripleTapTimestamps[mod] ?? []
-                    timestamps.append(now)
-                    timestamps = timestamps.filter { now.timeIntervalSince($0) < 0.5 }
-                    self.tripleTapTimestamps[mod] = timestamps
-
-                    if timestamps.count >= 3 {
-                        self.tripleTapTimestamps[mod] = []
-                        let symbol = self.modifierSymbol(mod)
-                        let side = mod.hasPrefix("left-") ? "L" : "R"
-                        let keys = ShortcutKeys(modifiers: 0, keyCode: 0, isTripleTap: true, tapModifier: mod)
-                        self.onShortcutRecorded?(keys, "\(symbol)\(symbol)\(symbol) \(side)")
-                        return nil
-                    }
+                if let mod = modifier, self.tripleTapDetector.registerPress(of: mod, at: event.timestamp) {
+                    let symbol = self.modifierSymbol(mod)
+                    let side = mod.hasPrefix("left-") ? "L" : "R"
+                    let keys = ShortcutKeys(modifiers: 0, keyCode: 0, isTripleTap: true, tapModifier: mod)
+                    self.onShortcutRecorded?(keys, "\(symbol)\(symbol)\(symbol) \(side)")
+                    return nil
                 }
                 return event
             }

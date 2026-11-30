@@ -8,9 +8,7 @@ class HotkeyManager {
     private var hotkeyID: EventHotKeyID?
     private var clipboardHotkeyRef: EventHotKeyRef?
 
-    // Triple-tap tracking
-    private var modifierPressTimestamps: [String: [Date]] = [:]
-    private let tripleTapWindow: TimeInterval = 0.5
+    private var tripleTapDetector = TripleTapDetector()
     private var localEventMonitor: Any?
 
     private init() {
@@ -162,15 +160,7 @@ class HotkeyManager {
 
         guard let modifier = ModifierKeyDetection.modifierName(for: event.keyCode, flags: flags) else { return }
 
-        let now = Date()
-        var timestamps = modifierPressTimestamps[modifier] ?? []
-        timestamps.append(now)
-        timestamps = timestamps.filter { now.timeIntervalSince($0) < tripleTapWindow }
-        modifierPressTimestamps[modifier] = timestamps
-
-        if timestamps.count >= 3 {
-            modifierPressTimestamps[modifier] = []
-
+        if tripleTapDetector.registerPress(of: modifier, at: event.timestamp) {
             let baseModifier = modifier.replacingOccurrences(of: "left-", with: "").replacingOccurrences(of: "right-", with: "")
             let settings = SettingsStore.shared
 

@@ -260,7 +260,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSTool
             button.image = makeMenuBarIcon()
             button.action = #selector(statusItemClicked(_:))
             button.target = self
-            button.sendAction(on: [.leftMouseUp])
+            button.sendAction(on: [.leftMouseUp, .rightMouseUp])
         }
     }
 
@@ -280,10 +280,16 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSTool
     }
 
     @objc private func statusItemClicked(_ sender: NSStatusBarButton) {
-        if let window = editorWindow, !window.isVisible || !window.isKeyWindow {
-            showItsypad()
-        } else {
+        let event = NSApp.currentEvent
+        let windowInFront = editorWindow.map { $0.isVisible && $0.isKeyWindow } ?? true
+        if StatusItemClick.opensMenu(
+            type: event?.type,
+            modifiers: event?.modifierFlags ?? [],
+            windowInFront: windowInFront
+        ) {
             showMenu()
+        } else {
+            showItsypad()
         }
     }
 

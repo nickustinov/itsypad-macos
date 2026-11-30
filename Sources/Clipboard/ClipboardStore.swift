@@ -42,6 +42,12 @@ class ClipboardStore {
     static let didChangeNotification = Notification.Name("clipboardStoreDidChange")
     static let clipboardTabSelectedNotification = Notification.Name("clipboardTabSelected")
 
+    // Markers apps put on copies that shouldn't be kept, such as passwords – see nspasteboard.org
+    private static let unrecordedTypes = [
+        NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"),
+        NSPasteboard.PasteboardType("org.nspasteboard.TransientType"),
+    ]
+
     private let maxEntries = 1000
     private var kvsMigration: KVSMigration?
 
@@ -102,6 +108,13 @@ class ClipboardStore {
         let currentCount = pasteboard.changeCount
         guard currentCount != lastChangeCount else { return }
         lastChangeCount = currentCount
+
+        record(pasteboard)
+    }
+
+    /// Adds what's on the pasteboard to the history, unless the app it came from asks for it not to be kept.
+    func record(_ pasteboard: NSPasteboard) {
+        guard pasteboard.availableType(from: Self.unrecordedTypes) == nil else { return }
 
         // Priority 1: image
         if let image = NSImage(pasteboard: pasteboard), image.isValid,

@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.19.0
+
+Features:
+- Right-click (or Control-click) the menu bar icon to open the menu. Left click still shows the window (#125, thanks @ashugg)
+
+Fixes:
+- Clipboard history no longer keeps copies that apps mark as concealed or transient, such as passwords copied from a password manager. Entries already in the history stay until you delete them (#107, thanks @uheinem)
+- The clipboard's Images filter now shows when it's on (#118, thanks @Doocter)
+- A single tap of ⌥ on a keyboard shared from another Mac with Universal Control no longer counts as a triple tap and opens Itsypad – macOS delivers the tap three times at once, and each was counted. Recording a triple-tap shortcut in Settings had the same problem
+
+Improvements:
+- Filled menu bar icon
+
 ## 1.18.0
 
 Features:
