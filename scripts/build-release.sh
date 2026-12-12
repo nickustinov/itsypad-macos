@@ -50,9 +50,23 @@ ARCHIVE_APP="$ARCHIVE_PATH/Products/Applications/Itsypad.app"
 echo "==> Embedding provisioning profile..."
 cp "$PROFILE_PATH" "$ARCHIVE_APP/Contents/embedded.provisionprofile"
 
-# Sign frameworks and dylibs first
+# Sign Sparkle nested helpers inside-out first, then any other frameworks/dylibs
 echo "==> Signing with Developer ID..."
+SPARKLE_FW="$ARCHIVE_APP/Contents/Frameworks/Sparkle.framework"
+if [ -d "$SPARKLE_FW" ]; then
+    codesign --force --options runtime --timestamp --sign "$SIGNING_IDENTITY" \
+        "$SPARKLE_FW/Versions/B/XPCServices/Installer.xpc"
+    codesign --force --options runtime --timestamp --sign "$SIGNING_IDENTITY" \
+        "$SPARKLE_FW/Versions/B/XPCServices/Downloader.xpc"
+    codesign --force --options runtime --timestamp --sign "$SIGNING_IDENTITY" \
+        "$SPARKLE_FW/Versions/B/Autoupdate"
+    codesign --force --options runtime --timestamp --sign "$SIGNING_IDENTITY" \
+        "$SPARKLE_FW/Versions/B/Updater.app"
+    codesign --force --options runtime --timestamp --sign "$SIGNING_IDENTITY" \
+        "$SPARKLE_FW"
+fi
 find "$ARCHIVE_APP" \( -name "*.framework" -o -name "*.dylib" \) | while read -r item; do
+    [ "$item" = "$SPARKLE_FW" ] && continue
     codesign --force --options runtime --timestamp --sign "$SIGNING_IDENTITY" "$item"
 done
 
@@ -118,8 +132,9 @@ echo "    DMG: $DMG_PATH"
 echo "    SHA256: $SHA256"
 echo ""
 echo "To notarize, run:"
-echo "    xcrun notarytool submit \"$DMG_PATH\" --apple-id <APPLE_ID> --team-id <TEAM_ID> --password <APP_SPECIFIC_PASSWORD> --wait"
+echo "    xcrun notarytool submit \"$DMG_PATH\" --keychain-profile itsypad-notary --wait"
 echo "    xcrun stapler staple \"$DMG_PATH\""
+echo "    sign_update --account itsypad \"$DMG_PATH\""
 echo ""
 echo "To create a GitHub release:"
 echo "    gh release create v$VERSION \"$DMG_PATH\" --title \"v$VERSION\" --generate-notes"

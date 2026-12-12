@@ -82,6 +82,9 @@ struct SettingsView: View {
 struct GeneralSettingsView: View {
     @ObservedObject var store: SettingsStore
     @ObservedObject private var tabStore = TabStore.shared
+    #if !APPSTORE && canImport(Sparkle)
+    @ObservedObject private var updates = UpdateChecker.shared
+    #endif
     @State private var now = Date()
     private let timer = Timer.publish(every: 30, on: .main, in: .common).autoconnect()
 
@@ -130,7 +133,19 @@ struct GeneralSettingsView: View {
                     Spacer()
                     Text(appVersion)
                         .foregroundStyle(.secondary)
+                    #if !APPSTORE && canImport(Sparkle)
+                    Button(String(localized: "menu.app.check_for_updates", defaultValue: "Check for updates...")) {
+                        updates.checkForUpdates()
+                    }
+                    .disabled(!updates.canCheckForUpdates)
+                    #endif
                 }
+                #if !APPSTORE && canImport(Sparkle)
+                Toggle(
+                    String(localized: "settings.general.auto_check_updates", defaultValue: "Automatically check for updates"),
+                    isOn: $updates.automaticallyChecksForUpdates
+                )
+                #endif
                 HStack {
                     Text(String(localized: "settings.general.source_code", defaultValue: "Source code"))
                     Spacer()

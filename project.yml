@@ -22,6 +22,9 @@ settings:
 packages:
   Bonsplit:
     path: Packages/Bonsplit
+  Sparkle:
+    url: https://github.com/sparkle-project/Sparkle
+    from: 2.10.1
 
 schemes:
   itsypad:
@@ -40,7 +43,7 @@ schemes:
   itsypad-appstore:
     build:
       targets:
-        itsypad: all
+        itsypad-appstore: all
     run:
       config: Debug-AppStore
     test:
@@ -48,17 +51,70 @@ schemes:
     archive:
       config: Release-AppStore
 
-targets:
-  itsypad:
+targetTemplates:
+  ItsypadBase:
     type: application
     platform: macOS
     sources:
       - path: Sources
         excludes:
           - Info.plist
+          - Info-Direct.plist
           - itsypad.entitlements
           - itsypad-direct.entitlements
       - path: Executable
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.nickustinov.itsypad
+        PRODUCT_NAME: Itsypad
+        PRODUCT_MODULE_NAME: ItsypadCore
+        MARKETING_VERSION: "1.20.0"
+        CURRENT_PROJECT_VERSION: "120001"
+        CODE_SIGN_ALLOW_ENTITLEMENTS_MODIFICATION: true
+        SWIFT_EMIT_LOC_STRINGS: "YES"
+        SWIFT_VERSION: "5.9"
+        MACOSX_DEPLOYMENT_TARGET: "14.0"
+        LD_RUNPATH_SEARCH_PATHS: "@executable_path/../Frameworks"
+        ENABLE_HARDENED_RUNTIME: true
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        INFOPLIST_KEY_CFBundleDisplayName: Itsypad
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.productivity
+
+targets:
+  itsypad:
+    templates: [ItsypadBase]
+    dependencies:
+      - package: Bonsplit
+        product: Bonsplit
+      - package: Sparkle
+    info:
+      path: Sources/Info-Direct.plist
+      properties:
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSPrincipalClass: NSApplication
+        LSApplicationCategoryType: public.app-category.productivity
+        ITSAppUsesNonExemptEncryption: false
+        SUFeedURL: https://itsypad.app/appcast.xml
+        SUPublicEDKey: V6gzc4O3+xXui/9vWzPjQDevwkeuaRgiog28aCB9EHc=
+        SUEnableAutomaticChecks: true
+        SUEnableInstallerLauncherService: true
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: All Files
+            CFBundleTypeRole: Editor
+            LSHandlerRank: Alternate
+            LSItemContentTypes:
+              - public.data
+              - public.plain-text
+              - public.source-code
+              - public.text
+              - public.content
+    settings:
+      base:
+        CODE_SIGN_ENTITLEMENTS: Sources/itsypad-direct.entitlements
+
+  itsypad-appstore:
+    templates: [ItsypadBase]
     dependencies:
       - package: Bonsplit
         product: Bonsplit
@@ -82,30 +138,8 @@ targets:
               - public.content
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.nickustinov.itsypad
-        PRODUCT_NAME: Itsypad
-        PRODUCT_MODULE_NAME: ItsypadCore
-        MARKETING_VERSION: "1.19.0"
-        CURRENT_PROJECT_VERSION: "119001"
         CODE_SIGN_ENTITLEMENTS: Sources/itsypad.entitlements
-        CODE_SIGN_ALLOW_ENTITLEMENTS_MODIFICATION: true
-        SWIFT_EMIT_LOC_STRINGS: "YES"
-        SWIFT_VERSION: "5.9"
-        MACOSX_DEPLOYMENT_TARGET: "14.0"
-        LD_RUNPATH_SEARCH_PATHS: "@executable_path/../Frameworks"
-        ENABLE_HARDENED_RUNTIME: true
-        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        INFOPLIST_KEY_CFBundleDisplayName: Itsypad
-        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.productivity
-      configs:
-        Debug:
-          CODE_SIGN_ENTITLEMENTS: Sources/itsypad-direct.entitlements
-        Release:
-          CODE_SIGN_ENTITLEMENTS: Sources/itsypad-direct.entitlements
-        Debug-AppStore:
-          SWIFT_ACTIVE_COMPILATION_CONDITIONS: APPSTORE
-        Release-AppStore:
-          SWIFT_ACTIVE_COMPILATION_CONDITIONS: APPSTORE
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: APPSTORE
 
   ItsypadTests:
     type: bundle.unit-test

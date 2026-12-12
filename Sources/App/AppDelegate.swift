@@ -99,6 +99,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSTool
             ClipboardStore.shared.startMonitoring()
         }
 
+        #if !APPSTORE && canImport(Sparkle)
+        _ = UpdateChecker.shared
+        #endif
+
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(editorWindowWillClose),

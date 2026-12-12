@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.20.0
+
+Features:
+- In-app updates via Sparkle for direct downloads – automatic update checks (toggleable in Settings → General → About) and one-click installs from "Check for updates..."
+
+Improvements:
+- Dark mode, tinted, and clear app icon variants
+
 ## 1.19.0
 
 Features:
