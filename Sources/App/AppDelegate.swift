@@ -84,8 +84,18 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSTool
         // this the Mac only learns about remote changes at launch.
         NSApplication.shared.registerForRemoteNotifications()
 
+        let automaticLaunch = LaunchBehavior.isAutomaticLaunch(
+            notification: notification,
+            hasPendingFiles: !pendingFileURLs.isEmpty
+        )
+        let shouldShowWindow = LaunchBehavior.shouldShowWindowOnLaunch(
+            startHiddenAtLogin: SettingsStore.shared.startHiddenAtLogin,
+            isAutomaticLaunch: automaticLaunch,
+            hasPendingFiles: !pendingFileURLs.isEmpty
+        )
+
         setupStatusItem()
-        setupEditorWindow()
+        setupEditorWindow(showWindow: shouldShowWindow)
         setupMainMenu()
         updateDockVisibility()
 
@@ -358,7 +368,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSTool
 
     // MARK: - Editor window
 
-    private func setupEditorWindow() {
+    private func setupEditorWindow(showWindow: Bool) {
         let coordinator = EditorCoordinator()
         editorCoordinator = coordinator
 
@@ -394,6 +404,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSTool
         panel.minSize = NSSize(width: 320, height: 400)
         panel.contentView = splitVC.view
         panel.isReleasedWhenClosed = false
+        panel.isRestorable = false
         panel.center()
         panel.setFrameAutosaveName("EditorWindow")
 
@@ -406,10 +417,13 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSTool
 
         applyWindowAppearance()
 
-        // Show window on launch
-        windowWasVisible = true
-        panel.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        if showWindow {
+            windowWasVisible = true
+            panel.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+        } else {
+            windowWasVisible = false
+        }
     }
 
     private func applyWindowAppearance() {

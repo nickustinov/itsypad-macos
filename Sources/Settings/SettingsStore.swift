@@ -21,6 +21,13 @@ class SettingsStore: ObservableObject {
         }
     }
 
+    @Published var startHiddenAtLogin: Bool = true {
+        didSet {
+            guard !isLoading else { return }
+            defaults.set(startHiddenAtLogin, forKey: "startHiddenAtLogin")
+        }
+    }
+
     @Published var shortcut: String = "" {
         didSet {
             guard !isLoading else { return }
@@ -321,6 +328,7 @@ class SettingsStore: ObservableObject {
         syntaxTheme = SyntaxThemeRegistry.themes.contains(where: { $0.id == savedTheme }) ? savedTheme : "itsypad"
         showInDock = defaults.object(forKey: "showInDock") as? Bool ?? true
         showInMenuBar = defaults.object(forKey: "showInMenuBar") as? Bool ?? true
+        startHiddenAtLogin = defaults.object(forKey: "startHiddenAtLogin") as? Bool ?? true
         newTabOnLaunch = defaults.bool(forKey: "newTabOnLaunch")
         showLineNumbers = defaults.object(forKey: "showLineNumbers") as? Bool ?? true
         highlightCurrentLine = defaults.bool(forKey: "highlightCurrentLine")

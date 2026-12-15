@@ -92,6 +92,12 @@ struct GeneralSettingsView: View {
         Form {
             Section {
                 Toggle(String(localized: "settings.general.open_at_login", defaultValue: "Open at login"), isOn: $store.launchAtLogin)
+                VStack(alignment: .leading, spacing: 4) {
+                    Toggle(String(localized: "settings.general.start_hidden_at_login", defaultValue: "Start hidden at login"), isOn: $store.startHiddenAtLogin)
+                    Text(String(localized: "settings.general.start_hidden_at_login_description", defaultValue: "Keeps the window hidden when Itsypad launches after login or restart."))
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
                 ShortcutRecorderView(
                     label: String(localized: "settings.general.show_itsypad", defaultValue: "Show Itsypad"),
                     shortcut: $store.shortcut,

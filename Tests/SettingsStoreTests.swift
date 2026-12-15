@@ -42,6 +42,10 @@ final class SettingsStoreTests: XCTestCase {
         XCTAssertTrue(store.showInDock)
     }
 
+    func testDefaultStartHiddenAtLogin() {
+        XCTAssertTrue(store.startHiddenAtLogin)
+    }
+
     func testDefaultShowLineNumbers() {
         XCTAssertTrue(store.showLineNumbers)
     }
@@ -165,6 +169,11 @@ final class SettingsStoreTests: XCTestCase {
         XCTAssertEqual(defaults.double(forKey: "letterSpacing"), 2.0)
     }
 
+    func testStartHiddenAtLoginPersistsToDefaults() {
+        store.startHiddenAtLogin = false
+        XCTAssertFalse(defaults.bool(forKey: "startHiddenAtLogin"))
+    }
+
     // MARK: - editorFont computed property
 
     func testEditorFontSystemMono() {
@@ -198,6 +207,7 @@ final class SettingsStoreTests: XCTestCase {
         preDefaults.set(12, forKey: "clipboardPreviewLines")
         preDefaults.set(16.0, forKey: "clipboardFontSize")
         preDefaults.set("14d", forKey: "clipboardAutoDelete")
+        preDefaults.set(false, forKey: "startHiddenAtLogin")
 
         let preStore = SettingsStore(defaults: preDefaults)
         XCTAssertEqual(preStore.editorFontName, "Menlo")
@@ -213,6 +223,7 @@ final class SettingsStoreTests: XCTestCase {
         XCTAssertEqual(preStore.clipboardPreviewLines, 12)
         XCTAssertEqual(preStore.clipboardFontSize, 16)
         XCTAssertEqual(preStore.clipboardAutoDelete, "14d")
+        XCTAssertFalse(preStore.startHiddenAtLogin)
 
         preDefaults.removePersistentDomain(forName: preSuiteName)
     }
