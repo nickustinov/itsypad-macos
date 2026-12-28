@@ -10,6 +10,7 @@ class HotkeyManager {
 
     private var tripleTapDetector = TripleTapDetector()
     private var localEventMonitor: Any?
+    private var globalEventMonitor: Any?
 
     private init() {
         installCarbonHandler()
@@ -117,6 +118,7 @@ class HotkeyManager {
     }
 
     func unregister() {
+        tripleTapDetector.interrupt()
         if let ref = hotkeyRef {
             UnregisterEventHotKey(ref)
             hotkeyRef = nil
@@ -145,22 +147,27 @@ class HotkeyManager {
     // MARK: - Triple-tap monitor
 
     private func installTripleTapMonitor() {
-        NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
-            self?.handleFlagsChanged(event)
+        let mask: NSEvent.EventTypeMask = [.flagsChanged, .leftMouseDown, .rightMouseDown, .otherMouseDown]
+        globalEventMonitor = NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] event in
+            self?.handleTapEvent(event)
         }
 
-        localEventMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
-            self?.handleFlagsChanged(event)
+        localEventMonitor = NSEvent.addLocalMonitorForEvents(matching: mask.union(.keyDown)) { [weak self] event in
+            self?.handleTapEvent(event)
             return event
         }
     }
 
-    private func handleFlagsChanged(_ event: NSEvent) {
-        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-
-        guard let modifier = ModifierKeyDetection.modifierName(for: event.keyCode, flags: flags) else { return }
-
-        if tripleTapDetector.registerPress(of: modifier, at: event.timestamp) {
+    private func handleTapEvent(_ event: NSEvent) {
+        guard event.type == .flagsChanged, ShortcutRecorderNSView.activeRecorder?.window?.isKeyWindow != true else {
+            tripleTapDetector.interrupt()
+            return
+        }
+        // Check elapsed time only. Never subscribe to other apps' keystrokes.
+        let lastKeyDown = ProcessInfo.processInfo.systemUptime -
+            CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .keyDown)
+        if let modifier = tripleTapDetector.flagsChanged(key: event.keyCode, flags: event.modifierFlags,
+                                                       time: event.timestamp, lastKeyDown: lastKeyDown) {
             let baseModifier = modifier.replacingOccurrences(of: "left-", with: "").replacingOccurrences(of: "right-", with: "")
             let settings = SettingsStore.shared
 
@@ -194,6 +201,7 @@ class HotkeyManager {
     }
 
     deinit {
+        if let monitor = globalEventMonitor { NSEvent.removeMonitor(monitor) }
         if let monitor = localEventMonitor {
             NSEvent.removeMonitor(monitor)
         }

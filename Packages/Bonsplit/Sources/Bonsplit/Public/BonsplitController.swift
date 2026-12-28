@@ -20,6 +20,12 @@ public final class BonsplitController {
 
     internal var internalController: SplitViewController
 
+    /// Hide the strip without removing the panes or recreating their editors.
+    public var showsTabBar: Bool {
+        get { internalController.showsTabBar }
+        set { internalController.showsTabBar = newValue }
+    }
+
     // MARK: - Initialization
 
     /// Create a new controller with the specified configuration

@@ -17,12 +17,14 @@ struct PaneContainerView<Content: View, EmptyContent: View>: View {
         VStack(spacing: 0) {
             // Tab bar — wrapped in ArrowCursorOverlay to explicitly set arrow cursor,
             // since CursorPassthroughHostingView at the parent level neutralizes cursor handling.
-            TabBarView(
-                pane: pane,
-                isFocused: isFocused,
-                showSplitButtons: showSplitButtons
-            )
-            .overlay { ArrowCursorOverlay().allowsHitTesting(false) }
+            if controller.showsTabBar {
+                TabBarView(
+                    pane: pane,
+                    isFocused: isFocused,
+                    showSplitButtons: showSplitButtons
+                )
+                .overlay { ArrowCursorOverlay().allowsHitTesting(false) }
+            }
 
             // Content area
             contentArea

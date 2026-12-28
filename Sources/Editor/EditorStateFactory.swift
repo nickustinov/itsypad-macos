@@ -10,7 +10,7 @@ struct EditorState {
 enum EditorStateFactory {
 
     @MainActor
-    static func create(for tab: TabData) -> EditorState {
+    static func create(for tab: TabData, cursorPosition: Int) -> EditorState {
         let settings = SettingsStore.shared
         let scrollView = createScrollView()
         let textView = createTextView(settings: settings)
@@ -26,7 +26,7 @@ enum EditorStateFactory {
 
         let gutter = createGutter()
         let highlighter = createHighlighter(for: textView, settings: settings)
-        setupContent(textView: textView, highlighter: highlighter, tab: tab)
+        setupContent(textView: textView, highlighter: highlighter, tab: tab, cursorPosition: cursorPosition)
 
         applySpellChecking(textView: textView, language: tab.language, settings: settings)
         applyTheme(textView: textView, gutter: gutter, coordinator: highlighter)
@@ -104,12 +104,12 @@ enum EditorStateFactory {
     }
 
     @MainActor
-    private static func setupContent(textView: EditorTextView, highlighter: SyntaxHighlightCoordinator, tab: TabData) {
+    private static func setupContent(textView: EditorTextView, highlighter: SyntaxHighlightCoordinator, tab: TabData, cursorPosition: Int) {
         textView.string = tab.content
         highlighter.language = tab.language
 
         // In-session cursor moves live outside the published tab data
-        let pos = min(TabStore.shared.cursorPosition(for: tab.id), (textView.string as NSString).length)
+        let pos = min(cursorPosition, (textView.string as NSString).length)
         textView.setSelectedRange(NSRange(location: pos, length: 0))
         textView.scrollRangeToVisible(NSRange(location: pos, length: 0))
     }

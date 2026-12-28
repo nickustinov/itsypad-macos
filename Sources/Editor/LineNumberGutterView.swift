@@ -13,8 +13,18 @@ final class LineNumberGutterView: NSView {
     var textFont: NSFont = .monospacedSystemFont(ofSize: 13, weight: .regular) { didSet { needsDisplay = true } }
 
     static let rightPadding: CGFloat = 8
+    private lazy var widthConstraint: NSLayoutConstraint = {
+        let constraint = widthAnchor.constraint(equalToConstant: 1)
+        constraint.identifier = "gutterWidth"
+        constraint.isActive = true
+        return constraint
+    }()
 
     func attach(to scrollView: NSScrollView, textView: NSTextView) {
+        guard self.textView !== textView || self.scrollView !== scrollView else { return }
+        NotificationCenter.default.removeObserver(self, name: NSText.didChangeNotification, object: self.textView)
+        NotificationCenter.default.removeObserver(self, name: NSView.frameDidChangeNotification, object: self.textView)
+        NotificationCenter.default.removeObserver(self, name: NSView.boundsDidChangeNotification, object: self.scrollView?.contentView)
         self.textView = textView
         self.scrollView = scrollView
 
@@ -53,9 +63,7 @@ final class LineNumberGutterView: NSView {
     func updateVisibility(_ visible: Bool, lineCount: Int) {
         showLineNumbers = visible
 
-        if let constraint = constraints.first(where: { $0.identifier == "gutterWidth" }) {
-            constraint.constant = visible ? Self.calculateWidth(lineCount: lineCount, font: lineFont) : 1
-        }
+        widthConstraint.constant = visible ? Self.calculateWidth(lineCount: lineCount, font: lineFont) : 1
     }
 
     // MARK: - Drawing

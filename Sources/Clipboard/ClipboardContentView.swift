@@ -11,6 +11,7 @@ class ClipboardContentView: NSView, NSCollectionViewDataSource, NSCollectionView
     NSSearchFieldDelegate, ClipboardCollectionViewKeyDelegate {
     private let searchField = NSSearchField()
     private let imagesFilterButton = NSButton()
+    private let pinnedFilterButton = NSButton()
     private let clearAllButton = NSButton()
     private let scrollView = NSScrollView()
     private let collectionView = ClipboardCollectionView()
@@ -27,11 +28,18 @@ class ClipboardContentView: NSView, NSCollectionViewDataSource, NSCollectionView
     private var windowKeyObserver: Any?
     private var isImagesFilterEnabled = false
 
-    var themeBackground: NSColor = .windowBackgroundColor {
-        didSet { applyTheme() }
-    }
-    var isDark: Bool = false {
-        didSet { applyTheme() }
+    private var themeBackground: NSColor = .windowBackgroundColor
+    private var isDark = false
+    private var tabSelected = false
+
+    func update(theme: EditorTheme, isSelected: Bool) {
+        if themeBackground != theme.background || isDark != theme.isDark {
+            themeBackground = theme.background
+            isDark = theme.isDark
+            applyTheme()
+        }
+        if isSelected && !tabSelected { focusSearchField() }
+        tabSelected = isSelected
     }
 
     override init(frame: NSRect) {
@@ -58,7 +66,7 @@ class ClipboardContentView: NSView, NSCollectionViewDataSource, NSCollectionView
 
         // Clear all button
         clearAllButton.translatesAutoresizingMaskIntoConstraints = false
-        clearAllButton.title = String(localized: "clipboard.clear_all", defaultValue: "Clear all")
+        clearAllButton.title = String(localized: "clipboard.clear_history", defaultValue: "Clear history")
         clearAllButton.bezelStyle = .accessoryBarAction
         clearAllButton.font = NSFont.systemFont(ofSize: 11)
         clearAllButton.target = self
@@ -73,6 +81,16 @@ class ClipboardContentView: NSView, NSCollectionViewDataSource, NSCollectionView
         imagesFilterButton.target = self
         imagesFilterButton.action = #selector(imagesFilterChanged)
         updateImagesFilterButton()
+
+        pinnedFilterButton.translatesAutoresizingMaskIntoConstraints = false
+        pinnedFilterButton.setButtonType(.pushOnPushOff)
+        pinnedFilterButton.imagePosition = .imageOnly
+        pinnedFilterButton.bezelStyle = .accessoryBarAction
+        pinnedFilterButton.target = self
+        pinnedFilterButton.action = #selector(pinnedFilterChanged)
+        pinnedFilterButton.toolTip = String(localized: "clipboard.pinned", defaultValue: "Pinned")
+        updatePinFilter()
+        addSubview(pinnedFilterButton)
 
         // Flow layout
         let layout = NSCollectionViewFlowLayout()
@@ -111,7 +129,9 @@ class ClipboardContentView: NSView, NSCollectionViewDataSource, NSCollectionView
         NSLayoutConstraint.activate([
             searchField.topAnchor.constraint(equalTo: topAnchor, constant: 8),
             searchField.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
-            searchField.trailingAnchor.constraint(equalTo: imagesFilterButton.leadingAnchor, constant: -8),
+            searchField.trailingAnchor.constraint(equalTo: pinnedFilterButton.leadingAnchor, constant: -6),
+            pinnedFilterButton.centerYAnchor.constraint(equalTo: searchField.centerYAnchor),
+            pinnedFilterButton.trailingAnchor.constraint(equalTo: imagesFilterButton.leadingAnchor, constant: -4),
             searchField.heightAnchor.constraint(equalToConstant: 32),
 
             imagesFilterButton.centerYAnchor.constraint(equalTo: searchField.centerYAnchor),
@@ -157,7 +177,8 @@ class ClipboardContentView: NSView, NSCollectionViewDataSource, NSCollectionView
         }
 
         shortcutMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self, self.isClipboardTabVisible else { return event }
+            guard let self, self.isClipboardTabVisible, event.window === self.window,
+                  self.hasKeyboardFocus else { return event }
             return self.handleShortcutKeyEvent(event) ? nil : event
         }
 
@@ -169,7 +190,7 @@ class ClipboardContentView: NSView, NSCollectionViewDataSource, NSCollectionView
             guard let self,
                   let window = notification.object as? NSWindow,
                   window === self.window,
-                  self.isClipboardTabVisible else { return }
+                  self.isClipboardTabVisible, self.tabSelected, self.selectedIndex == nil else { return }
             window.makeFirstResponder(self.searchField)
         }
 
@@ -197,7 +218,7 @@ class ClipboardContentView: NSView, NSCollectionViewDataSource, NSCollectionView
     func focusSearchField() {
         // Defer to next run-loop pass so SwiftUI layout is settled
         DispatchQueue.main.async { [weak self] in
-            guard let self, let window = self.window else { return }
+            guard let self, self.tabSelected, !self.isHiddenOrHasHiddenAncestor, let window = self.window else { return }
             window.makeFirstResponder(self.searchField)
         }
     }
@@ -209,6 +230,8 @@ class ClipboardContentView: NSView, NSCollectionViewDataSource, NSCollectionView
 
     override func layout() {
         super.layout()
+        let position: NSControl.ImagePosition = bounds.width < 430 ? .imageOnly : .imageLeading
+        if imagesFilterButton.imagePosition != position { imagesFilterButton.imagePosition = position }
         let width = scrollView.bounds.width
         if width != lastLayoutWidth {
             lastLayoutWidth = width
@@ -217,6 +240,17 @@ class ClipboardContentView: NSView, NSCollectionViewDataSource, NSCollectionView
     }
 
     @objc private func searchChanged() {
+        reloadEntries()
+    }
+
+    private func updatePinFilter() {
+        let enabled = pinnedFilterButton.state == .on
+        let image = NSImage(systemSymbolName: enabled ? "pin.fill" : "pin", accessibilityDescription: pinnedFilterButton.toolTip)
+        pinnedFilterButton.image = enabled ? image?.withSymbolConfiguration(.init(paletteColors: [.controlAccentColor])) : image
+    }
+
+    @objc private func pinnedFilterChanged() {
+        updatePinFilter()
         reloadEntries()
     }
 
@@ -229,6 +263,7 @@ class ClipboardContentView: NSView, NSCollectionViewDataSource, NSCollectionView
     // The bezel alone barely changes when the filter is on, and this style ignores contentTintColor
     private func updateImagesFilterButton() {
         let title = String(localized: "clipboard.filter_images", defaultValue: "Images")
+        imagesFilterButton.toolTip = title
         guard isImagesFilterEnabled else {
             imagesFilterButton.title = title
             imagesFilterButton.image = NSImage(systemSymbolName: "photo", accessibilityDescription: nil)
@@ -246,9 +281,9 @@ class ClipboardContentView: NSView, NSCollectionViewDataSource, NSCollectionView
         guard !ClipboardStore.shared.entries.isEmpty else { return }
         let alert = NSAlert()
         alert.messageText = String(localized: "clipboard.clear_alert.title", defaultValue: "Clear clipboard history?")
-        alert.informativeText = String(localized: "clipboard.clear_alert.message", defaultValue: "This will delete all \(ClipboardStore.shared.entries.count) entries. This cannot be undone.")
+        alert.informativeText = String(localized: "clipboard.clear_scope", defaultValue: "This permanently deletes the history. Pins stay on this Mac.")
         alert.alertStyle = .warning
-        alert.addButton(withTitle: String(localized: "clipboard.clear_alert.confirm", defaultValue: "Clear all"))
+        alert.addButton(withTitle: clearAllButton.title)
         alert.addButton(withTitle: String(localized: "clipboard.clear_alert.cancel", defaultValue: "Cancel"))
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         ClipboardStore.shared.clearAll()
@@ -257,12 +292,16 @@ class ClipboardContentView: NSView, NSCollectionViewDataSource, NSCollectionView
     func reloadEntries() {
         let query = searchField.stringValue
         currentSearchQuery = query
-        filteredEntries = ClipboardStore.shared.search(query: query, imagesOnly: isImagesFilterEnabled)
+        clearAllButton.isEnabled = !ClipboardStore.shared.entries.isEmpty && pinnedFilterButton.state == .off
+        filteredEntries = ClipboardStore.shared.search(query: query, imagesOnly: isImagesFilterEnabled,
+                                                       pinnedOnly: pinnedFilterButton.state == .on)
         selectedIndex = nil
 
         let isEmpty = filteredEntries.isEmpty
         emptyLabel.isHidden = !isEmpty
-        if query.isEmpty {
+        if query.isEmpty && pinnedFilterButton.state == .on && !isImagesFilterEnabled {
+            emptyLabel.stringValue = String(localized: "clipboard.no_pins", defaultValue: "No pins on this Mac")
+        } else if query.isEmpty {
             emptyLabel.stringValue = isImagesFilterEnabled
                 ? String(localized: "clipboard.empty_images", defaultValue: "No images")
                 : String(localized: "clipboard.empty", defaultValue: "Clipboard history is empty")
@@ -284,6 +323,17 @@ class ClipboardContentView: NSView, NSCollectionViewDataSource, NSCollectionView
         if let cardItem = item as? ClipboardCardItem {
             cardItem.cardView?.themeBackground = themeBackground
             cardItem.cardView?.isDark = isDark
+            cardItem.cardView?.onPin = { entry in
+                if ClipboardStore.shared.isPinned(entry.id) {
+                    let alert = NSAlert()
+                    alert.messageText = String(localized: "clipboard.remove_pin", defaultValue: "Delete the pinned copy from this Mac?")
+                    alert.addButton(withTitle: String(localized: "clipboard.unpin", defaultValue: "Remove pin"))
+                    alert.addButton(withTitle: String(localized: "clipboard.clear_alert.cancel", defaultValue: "Cancel"))
+                    guard alert.runModal() == .alertFirstButtonReturn else { return }
+                }
+                do { try ClipboardStore.shared.togglePin(entry) }
+                catch { NSAlert(error: error).runModal() }
+            }
             cardItem.cardView?.onDelete = { [weak self] id in
                 ClipboardStore.shared.deleteEntry(id: id)
                 self?.reloadEntries()
@@ -292,7 +342,7 @@ class ClipboardContentView: NSView, NSCollectionViewDataSource, NSCollectionView
                 self?.showPreview(for: entry)
             }
             cardItem.cardView?.onActivate = { [weak self] entry in
-                self?.activateEntry(entry, at: indexPath.item)
+                self?.activateEntry(entry)
             }
             cardItem.cardView?.isCardSelected = (selectedIndex == indexPath.item)
             let shortcutIndex: Int? = indexPath.item < 9 ? indexPath.item : nil
@@ -400,7 +450,7 @@ class ClipboardContentView: NSView, NSCollectionViewDataSource, NSCollectionView
 
     private func handleReturn() -> Bool {
         guard let index = selectedIndex, index < filteredEntries.count else { return false }
-        activateEntry(filteredEntries[index], at: index)
+        activateEntry(filteredEntries[index])
         return true
     }
 
@@ -472,6 +522,7 @@ class ClipboardContentView: NSView, NSCollectionViewDataSource, NSCollectionView
         }
         addSubview(overlay)
         previewOverlay = overlay
+        window?.makeFirstResponder(collectionView)
         overlay.animateIn()
     }
 
@@ -533,7 +584,13 @@ class ClipboardContentView: NSView, NSCollectionViewDataSource, NSCollectionView
         return false
     }
 
-    private func activateEntry(_ entry: ClipboardEntry, at index: Int) {
+    var hasKeyboardFocus: Bool {
+        guard let responder = window?.firstResponder else { return false }
+        return responder === searchField.currentEditor() || (responder as? NSView)?.isDescendant(of: self) == true
+    }
+
+    private func activateEntry(_ entry: ClipboardEntry) {
+        guard let index = filteredEntries.firstIndex(where: { $0.id == entry.id }) else { return }
         if SettingsStore.shared.clipboardClickAction == "paste" {
             pasteItem(at: index)
         } else {
@@ -578,6 +635,6 @@ class ClipboardContentView: NSView, NSCollectionViewDataSource, NSCollectionView
         layer?.backgroundColor = themeBackground.cgColor
         searchField.appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
         imagesFilterButton.appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
-        reloadEntries()
+        collectionView.reloadData()
     }
 }

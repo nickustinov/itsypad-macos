@@ -20,6 +20,37 @@ final class EditorTextViewIndentationTests: XCTestCase {
         super.tearDown()
     }
 
+    @MainActor
+    func testMarkdownSourceTabAndBacktab() throws {
+        let bullets = SettingsStore.shared.bulletListsEnabled
+        SettingsStore.shared.bulletListsEnabled = true
+        defer { SettingsStore.shared.bulletListsEnabled = bullets }
+        let text = makeTextView(text: "- One\n- Two", selection: NSRange(location: 11, length: 0))
+        let window = NSWindow(contentRect: text.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = text
+        defer { window.contentView = nil }
+        XCTAssertTrue(window.makeFirstResponder(text))
+        text.setSelectedRange(NSRange(location: 11, length: 0))
+        for back in [false, true] {
+            let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero,
+                modifierFlags: back ? .shift : [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, characters: back ? "\u{19}" : "\t",
+                charactersIgnoringModifiers: "\t", isARepeat: false, keyCode: 48))
+            window.sendEvent(event)
+            XCTAssertEqual(text.string, back ? "- One\n- Two" : "- One\n    - Two")
+            XCTAssertEqual(text.selectedRange().location, back ? 11 : 15)
+        }
+    }
+
+    func testIndentSelectionPreservesMixedTerminatorsAndEmoji() {
+        let note = "A🐈\r\n\r\nB\n👩🏾‍🔬\r\nEnd"
+        let text = makeTextView(text: note, selection: NSRange(location: 0, length: note.utf16.count))
+        text.indentLines()
+        XCTAssertEqual(text.string, "    A🐈\r\n    \r\n    B\n    👩🏾‍🔬\r\n    End")
+        text.outdentLines()
+        XCTAssertEqual(Data(text.string.utf8), Data(note.utf8))
+    }
+
     func testIndentCurrentLinePreservesCaretOffset() {
         let textView = makeTextView(text: "one\ntwo\nthree", selection: NSRange(location: 6, length: 0))
 

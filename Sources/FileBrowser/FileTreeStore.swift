@@ -3,18 +3,26 @@ import AppKit
 final class FileTreeStore {
     static let shared = FileTreeStore()
 
-    private(set) var rootURL: URL?
+    static let rootChanged = Notification.Name("FileTreeRootChanged")
+    private(set) var rootURL: URL? {
+        didSet {
+            if oldValue != rootURL { NotificationCenter.default.post(name: Self.rootChanged, object: self) }
+        }
+    }
     private(set) var rootNode: FileNode?
     private var folderWatcher: FileWatcher?
     var onTreeChanged: (() -> Void)?
 
-    private let defaults = UserDefaults.standard
+    let defaults: UserDefaults
 
-    private init() {}
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+    }
 
     // MARK: - Folder management
 
-    func openFolder() {
+    @discardableResult
+    func openFolder() -> Bool {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
@@ -22,18 +30,18 @@ final class FileTreeStore {
         panel.message = String(localized: "file_browser.open_folder_message", defaultValue: "Choose a folder to browse")
         panel.prompt = String(localized: "file_browser.open_folder_prompt", defaultValue: "Open")
 
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard panel.runModal() == .OK, let url = panel.url else { return false }
         setRootFolder(url)
+        return true
     }
 
     func setRootFolder(_ url: URL) {
         stopWatching()
         rootURL?.stopAccessingSecurityScopedResource()
 
-        // Save security-scoped bookmark
-        if let bookmark = try? url.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil) {
-            defaults.set(bookmark, forKey: "fileBrowserRootBookmark")
-        }
+        // A failed bookmark must not reopen the previous folder on relaunch.
+        let bookmark = try? url.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil)
+        defaults.set(bookmark, forKey: "fileBrowserRootBookmark")
 
         rootURL = url
         reload()
@@ -41,17 +49,18 @@ final class FileTreeStore {
     }
 
     func restoreFolder() {
+        guard rootURL == nil else { return }
         guard let data = defaults.data(forKey: "fileBrowserRootBookmark") else { return }
         var isStale = false
         guard let url = try? URL(resolvingBookmarkData: data, options: .withSecurityScope, relativeTo: nil, bookmarkDataIsStale: &isStale) else { return }
 
+        guard url.startAccessingSecurityScopedResource() else { return }
         if isStale {
             if let fresh = try? url.bookmarkData(options: .withSecurityScope, includingResourceValuesForKeys: nil, relativeTo: nil) {
                 defaults.set(fresh, forKey: "fileBrowserRootBookmark")
             }
         }
 
-        guard url.startAccessingSecurityScopedResource() else { return }
         rootURL = url
         reload()
         startWatching()

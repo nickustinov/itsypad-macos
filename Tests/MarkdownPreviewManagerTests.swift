@@ -3,140 +3,86 @@ import Bonsplit
 @testable import ItsypadCore
 
 final class MarkdownPreviewManagerTests: XCTestCase {
-    private var manager: MarkdownPreviewManager!
-    private var theme: EditorTheme!
-
-    override func setUp() {
-        super.setUp()
-        manager = MarkdownPreviewManager()
-        theme = EditorTheme.current(for: "system")
-    }
-
-    override func tearDown() {
-        manager = nil
-        super.tearDown()
-    }
-
-    // MARK: - Initial state
+    private let manager = MarkdownPreviewManager()
+    private let tab = TabID()
 
     func testInitiallyNoPreviewsActive() {
-        let tabID = TabID()
-        XCTAssertFalse(manager.isActive(for: tabID))
-        XCTAssertNil(manager.html(for: tabID))
-        XCTAssertNil(manager.baseURL(for: tabID))
+        XCTAssertEqual(manager.mode(for: tab), .source)
+        XCTAssertNil(manager.page(for: tab))
     }
 
-    // MARK: - toggle
-
     func testToggleOnForMarkdownActivatesPreview() {
-        let tabID = TabID()
-        let result = manager.toggle(
-            for: tabID,
-            language: "markdown",
-            content: "# Hello",
-            fileURL: nil,
-            theme: theme
-        )
-        XCTAssertTrue(result)
-        XCTAssertTrue(manager.isActive(for: tabID))
-        XCTAssertNotNil(manager.html(for: tabID))
+        manager.setMode(manager.splitTarget(for: tab), for: tab, content: "# Hi")
+        XCTAssertEqual(manager.mode(for: tab), .split)
+        XCTAssertEqual(manager.page(for: tab)?.source, "# Hi")
     }
 
     func testToggleOffDeactivatesPreview() {
-        let tabID = TabID()
-        manager.toggle(for: tabID, language: "markdown", content: "# Hello", fileURL: nil, theme: theme)
-        let result = manager.toggle(for: tabID, language: "markdown", content: "# Hello", fileURL: nil, theme: theme)
-        XCTAssertFalse(result)
-        XCTAssertFalse(manager.isActive(for: tabID))
-        XCTAssertNil(manager.html(for: tabID))
-        XCTAssertNil(manager.baseURL(for: tabID))
-    }
-
-    func testToggleOnForNonMarkdownDoesNotActivate() {
-        let tabID = TabID()
-        let result = manager.toggle(
-            for: tabID,
-            language: "swift",
-            content: "let x = 1",
-            fileURL: nil,
-            theme: theme
-        )
-        XCTAssertFalse(result)
-        XCTAssertFalse(manager.isActive(for: tabID))
+        manager.setMode(.split, for: tab)
+        manager.setMode(manager.splitTarget(for: tab), for: tab)
+        XCTAssertNil(manager.page(for: tab))
     }
 
     func testToggleOnSetsBaseURLFromFileURL() {
-        let tabID = TabID()
-        let fileURL = URL(fileURLWithPath: "/tmp/docs/readme.md")
-        manager.toggle(for: tabID, language: "markdown", content: "# Test", fileURL: fileURL, theme: theme)
-        XCTAssertEqual(manager.baseURL(for: tabID), URL(fileURLWithPath: "/tmp/docs/readme.md").deletingLastPathComponent())
+        let url = URL(fileURLWithPath: "/tmp/docs/readme.md")
+        manager.setMode(.document, for: tab, fileURL: url)
+        XCTAssertEqual(manager.page(for: tab)?.folder, url.deletingLastPathComponent())
     }
 
     func testToggleOnWithNilFileURLSetsNilBaseURL() {
-        let tabID = TabID()
-        manager.toggle(for: tabID, language: "markdown", content: "# Test", fileURL: nil, theme: theme)
-        XCTAssertNil(manager.baseURL(for: tabID))
+        manager.setMode(.split, for: tab)
+        XCTAssertNil(manager.page(for: tab)?.folder)
     }
 
-    // MARK: - removeTab
-
     func testRemoveTabCleansUpPreviewState() {
-        let tabID = TabID()
-        manager.toggle(for: tabID, language: "markdown", content: "# Hello", fileURL: nil, theme: theme)
-        XCTAssertTrue(manager.isActive(for: tabID))
-
-        manager.removeTab(tabID)
-        XCTAssertFalse(manager.isActive(for: tabID))
-        XCTAssertNil(manager.html(for: tabID))
-        XCTAssertNil(manager.baseURL(for: tabID))
+        manager.setMode(.document, for: tab)
+        manager.scheduleUpdate(for: tab, content: "old", fileURL: nil)
+        let work = manager.page(for: tab)?.pending
+        manager.removeTab(tab)
+        XCTAssertTrue(work?.isCancelled == true)
+        XCTAssertNil(manager.page(for: tab))
     }
 
     func testRemoveTabForNonPreviewingTabIsNoOp() {
-        let tabID = TabID()
-        manager.removeTab(tabID)
-        XCTAssertFalse(manager.isActive(for: tabID))
+        manager.removeTab(tab)
+        XCTAssertEqual(manager.mode(for: tab), .source)
     }
 
-    // MARK: - exitIfNotMarkdown
-
     func testExitIfNotMarkdownRemovesPreview() {
-        let tabID = TabID()
-        manager.toggle(for: tabID, language: "markdown", content: "# Hello", fileURL: nil, theme: theme)
-        let removed = manager.exitIfNotMarkdown(for: tabID, language: "swift")
-        XCTAssertTrue(removed)
-        XCTAssertFalse(manager.isActive(for: tabID))
-        XCTAssertNil(manager.html(for: tabID))
+        manager.setMode(.split, for: tab)
+        manager.exitIfNotMarkdown(for: tab, language: "plain")
+        XCTAssertNil(manager.page(for: tab))
     }
 
     func testExitIfNotMarkdownKeepsMarkdownPreview() {
-        let tabID = TabID()
-        manager.toggle(for: tabID, language: "markdown", content: "# Hello", fileURL: nil, theme: theme)
-        let removed = manager.exitIfNotMarkdown(for: tabID, language: "markdown")
-        XCTAssertFalse(removed)
-        XCTAssertTrue(manager.isActive(for: tabID))
+        manager.setMode(.document, for: tab)
+        manager.exitIfNotMarkdown(for: tab, language: "markdown")
+        XCTAssertEqual(manager.mode(for: tab), .document)
     }
 
     func testExitIfNotMarkdownNoOpForNonPreviewingTab() {
-        let tabID = TabID()
-        let removed = manager.exitIfNotMarkdown(for: tabID, language: "swift")
-        XCTAssertFalse(removed)
+        manager.exitIfNotMarkdown(for: tab, language: "swift")
+        XCTAssertNil(manager.page(for: tab))
     }
 
-    // MARK: - renderAll
+    func testSwitchingModeInvalidatesPendingSnapshot() {
+        manager.setMode(.split, for: tab)
+        manager.scheduleUpdate(for: tab, content: "old", fileURL: nil)
+        let work = manager.page(for: tab)?.pending
+        manager.setMode(.document, for: tab, content: "new")
+        XCTAssertEqual(manager.page(for: tab)?.source, "new")
+        XCTAssertTrue(work?.isCancelled == true)
+    }
 
-    func testRenderAllUpdatesOnlyActivePreviews() {
-        let tab1 = TabID()
-        let tab2 = TabID()
-        manager.toggle(for: tab1, language: "markdown", content: "# Original", fileURL: nil, theme: theme)
-        // tab2 is not previewing
-
-        let oldHTML = manager.html(for: tab1)
-        manager.renderAll(tabs: [
-            (id: tab1, content: "# Updated", fileURL: nil),
-            (id: tab2, content: "# Also updated", fileURL: nil),
-        ], theme: theme)
-
-        XCTAssertNotEqual(manager.html(for: tab1), oldHTML)
-        XCTAssertNil(manager.html(for: tab2))
+    func testUpdatingTwoTabsDoesNotCancelOtherTab() {
+        let other = TabID()
+        manager.setMode(.split, for: tab)
+        manager.setMode(.split, for: other)
+        manager.scheduleUpdate(for: tab, content: "a", fileURL: nil)
+        manager.scheduleUpdate(for: other, content: "b", fileURL: nil)
+        manager.page(for: tab)?.pending?.perform()
+        manager.page(for: other)?.pending?.perform()
+        XCTAssertEqual(manager.page(for: tab)?.source, "a")
+        XCTAssertEqual(manager.page(for: other)?.source, "b")
     }
 }

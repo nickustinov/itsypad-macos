@@ -1,5 +1,7 @@
 import AppKit
+import Observation
 
+@Observable
 class SyntaxHighlightCoordinator: NSObject, NSTextViewDelegate {
     weak var textView: EditorTextView?
     var language: String = "plain" {
@@ -18,11 +20,11 @@ class SyntaxHighlightCoordinator: NSObject, NSTextViewDelegate {
     private(set) var themeBackgroundColor: NSColor = EditorTheme.current(for: SettingsStore.shared.appearanceOverride).background
     private(set) var themeIsDark: Bool = EditorTheme.current(for: SettingsStore.shared.appearanceOverride).isDark
 
-    private var pendingHighlight: DispatchWorkItem?
-    private var highlightGeneration = 0
-    private var lastHighlightedText: String = ""
-    private var lastLanguage: String?
-    private var lastAppearance: String?
+    @ObservationIgnored private var pendingHighlight: DispatchWorkItem?
+    @ObservationIgnored private var highlightGeneration = 0
+    @ObservationIgnored private var lastHighlightedText: String = ""
+    @ObservationIgnored private var lastLanguage: String?
+    @ObservationIgnored private var lastAppearance: String?
 
     override init() {
         super.init()

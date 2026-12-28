@@ -8,10 +8,8 @@ private final class GlobalSearchPanel: NSPanel {
 /// Presents the Spotlight-style global search overlay as a child of the editor window.
 @MainActor
 final class GlobalSearchController {
-    /// Supplies the tabs to search.
-    var tabsProvider: () -> [GlobalSearch.Source] = { [] }
-    /// Reveals a chosen match in the editor (tab id + range in that tab's content).
-    var onReveal: ((UUID, NSRange) -> Void)?
+    var navigationProvider: () -> ([TabData], TabData?) = { ([], nil) }
+    var onNavigate: ((GoToResult.Target) -> Void)?
 
     private let contentView = GlobalSearchView()
     private var panel: GlobalSearchPanel?
@@ -29,20 +27,21 @@ final class GlobalSearchController {
 
     var isVisible: Bool { isShown }
 
-    /// Opens the overlay, or closes it if already open (⇧⌘F / toolbar icon toggle).
-    func toggle(over parent: NSWindow) {
+    /// Switch scope in place, keeping the query. Repeating the same shortcut closes the picker.
+    func toggle(over parent: NSWindow, scope: SearchQuery.Scope = .all) {
         if isShown {
-            dismiss()
+            if contentView.scope == scope { dismiss() }
+            else { contentView.selectScope(scope) }
             return
         }
         // A click that just closed the overlay (via resign) shouldn't immediately reopen it.
         if let last = lastResignDismissAt, Date().timeIntervalSince(last) < Self.reopenSuppressionWindow {
             return
         }
-        present(over: parent)
+        present(over: parent, scope: scope)
     }
 
-    func present(over parent: NSWindow) {
+    private func present(over parent: NSWindow, scope: SearchQuery.Scope) {
         parentWindow = parent
 
         let panel = self.panel ?? makePanel()
@@ -50,10 +49,10 @@ final class GlobalSearchController {
         applyTheme(to: panel)
         isShown = true
 
-        position(panel, over: parent)
+        position(panel, over: parent, contentHeight: GlobalSearchView.emptyHeight)
         parent.addChildWindow(panel, ordered: .above)
         panel.makeKeyAndOrderFront(nil)
-        contentView.prepareForDisplay()
+        contentView.prepareForDisplay(scope: scope)
 
         // Dismiss when the overlay loses key focus (e.g. clicking back into the editor).
         if resignObserver == nil {
@@ -77,6 +76,7 @@ final class GlobalSearchController {
         }
         parentWindow?.removeChildWindow(panel)
         panel.orderOut(nil)
+        contentView.stopNavigation()
         parentWindow?.makeKey()
     }
 
@@ -104,12 +104,16 @@ final class GlobalSearchController {
         container.layer?.borderWidth = 1
 
         contentView.translatesAutoresizingMaskIntoConstraints = false
-        contentView.onActivate = { [weak self] tabID, range in
-            self?.dismiss()
-            self?.onReveal?(tabID, range)
-        }
         contentView.onClose = { [weak self] in self?.dismiss() }
-        contentView.tabsProvider = { [weak self] in self?.tabsProvider() ?? [] }
+        contentView.navigationProvider = { [weak self] in self?.navigationProvider() ?? ([], nil) }
+        contentView.onResultsHeight = { [weak self, weak panel] height in
+            guard let self, let panel, let parent = self.parentWindow, self.isShown else { return }
+            self.position(panel, over: parent, contentHeight: height)
+        }
+        contentView.onNavigate = { [weak self] target in
+            self?.dismiss()
+            self?.onNavigate?(target)
+        }
 
         container.addSubview(contentView)
         NSLayoutConstraint.activate([
@@ -123,11 +127,14 @@ final class GlobalSearchController {
         return panel
     }
 
-    private func position(_ panel: NSPanel, over parent: NSWindow) {
+    private func position(_ panel: NSPanel, over parent: NSWindow, contentHeight: CGFloat) {
         let parentFrame = parent.frame
-        let x = parentFrame.midX - Self.panelWidth / 2
-        let y = parentFrame.maxY - Self.topInset - Self.panelHeight
-        panel.setFrame(NSRect(x: x, y: y, width: Self.panelWidth, height: Self.panelHeight), display: true)
+        let width = min(Self.panelWidth, max(300, parentFrame.width - 32))
+        let height = min(contentHeight, Self.panelHeight, max(170, parentFrame.height - Self.topInset - 20))
+        let frame = NSRect(x: parentFrame.midX - width / 2, y: parentFrame.maxY - Self.topInset - height,
+                           width: width, height: height)
+        let constrained = panel.constrainFrameRect(frame, to: parent.screen)
+        if panel.frame != constrained { panel.setFrame(constrained, display: true) }
     }
 
     private func applyTheme(to panel: NSPanel) {

@@ -170,60 +170,45 @@ enum ListHelper {
         direction: MoveDirection
     ) -> (newText: String, newSelection: NSRange)? {
         let ns = text as NSString
-        let totalLength = ns.length
-
+        let upper: NSRange, lower: NSRange
         switch direction {
         case .down:
-            let lineEnd = lineRange.location + lineRange.length
-            guard lineEnd < totalLength else { return nil }
-            let nextLineRange = ns.lineRange(for: NSRange(location: lineEnd, length: 0))
-
-            var currentLine = ns.substring(with: lineRange)
-            var nextLine = ns.substring(with: nextLineRange)
-
-            // Handle swapping when next line has no trailing newline (last line)
-            if !nextLine.hasSuffix("\n") && currentLine.hasSuffix("\n") {
-                currentLine = String(currentLine.dropLast())
-                nextLine = nextLine + "\n"
-            }
-
-            let combined = nextLine + currentLine
-            let replaceRange = NSRange(
-                location: lineRange.location,
-                length: lineRange.length + nextLineRange.length
-            )
-            var result = ns.replacingCharacters(in: replaceRange, with: combined)
-            // Trim if we added a trailing newline that wasn't there before
-            if !text.hasSuffix("\n") && result.hasSuffix("\n") {
-                result = String(result.dropLast())
-            }
-            let newLocation = lineRange.location + nextLine.utf16.count
-            return (result, NSRange(location: newLocation, length: lineRange.length))
-
+            guard NSMaxRange(lineRange) < ns.length else { return nil }
+            upper = lineRange
+            lower = ns.lineRange(for: NSRange(location: NSMaxRange(lineRange), length: 0))
         case .up:
             guard lineRange.location > 0 else { return nil }
-            let prevLineRange = ns.lineRange(for: NSRange(location: lineRange.location - 1, length: 0))
-
-            var prevLine = ns.substring(with: prevLineRange)
-            var currentLine = ns.substring(with: lineRange)
-
-            // Handle swapping when current line has no trailing newline (last line)
-            if !currentLine.hasSuffix("\n") && prevLine.hasSuffix("\n") {
-                currentLine = currentLine + "\n"
-                prevLine = String(prevLine.dropLast())
-            }
-
-            let combined = currentLine + prevLine
-            let replaceRange = NSRange(
-                location: prevLineRange.location,
-                length: prevLineRange.length + lineRange.length
-            )
-            var result = ns.replacingCharacters(in: replaceRange, with: combined)
-            if !text.hasSuffix("\n") && result.hasSuffix("\n") {
-                result = String(result.dropLast())
-            }
-            let newLocation = prevLineRange.location
-            return (result, NSRange(location: newLocation, length: lineRange.length))
+            upper = ns.lineRange(for: NSRange(location: lineRange.location - 1, length: 0))
+            lower = lineRange
         }
+
+        // Swap only the bodies. Keep each separator in place, including the
+        // absence of a terminator at EOF and mixed LF/CRLF documents.
+        let a = ns.lineParts(upper), b = ns.lineParts(lower)
+        let first = b.body + a.ending, second = a.body + b.ending
+        let result = ns.replacingCharacters(in: NSUnionRange(upper, lower), with: first + second)
+        let location = upper.location + (direction == .down ? first.utf16.count : 0)
+        return (result, NSRange(location: location, length: (direction == .down ? second : first).utf16.count))
+    }
+}
+
+extension NSString {
+    func lineParts(_ range: NSRange) -> (body: String, ending: String) {
+        let line = substring(with: range)
+        guard let last = line.last, last.isNewline else { return (line, "") }
+        return (String(line.dropLast()), String(last))
+    }
+
+    func preferredLineEnding(at index: Int) -> String {
+        var end = 0, contentsEnd = 0
+        getLineStart(nil, end: &end, contentsEnd: &contentsEnd, for: NSRange(location: index, length: 0))
+        if end == contentsEnd && index > 0 {
+            var start = 0
+            getLineStart(&start, end: nil, contentsEnd: nil, for: NSRange(location: index, length: 0))
+            if start > 0 {
+                getLineStart(nil, end: &end, contentsEnd: &contentsEnd, for: NSRange(location: start - 1, length: 0))
+            }
+        }
+        return end > contentsEnd ? substring(with: NSRange(location: contentsEnd, length: end - contentsEnd)) : "\n"
     }
 }

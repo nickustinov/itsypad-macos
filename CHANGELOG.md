@@ -1,5 +1,58 @@
 # Changelog
 
+## 2.0.0
+
+Features:
+- Press ⌘P or click the magnifying glass to search tab names, files in the current folder and text in open tabs. Use ⇧⌘F for text only. Type `#` to choose a Markdown heading or `:42` to jump to line 42. Folder search adapts [PR #128](https://github.com/nickustinov/itsypad-macos/pull/128) by @TwisterMc
+- Press ⇧⌘R for Focus mode. Hide the toolbar, sidebar and tab strip, with a separate writing width for text and Markdown
+- Pin text and images on this Mac, filter pinned clips, exclude apps and limit the size of new clips. Pins survive Clear history, expiry and deletions from another device
+- Edit matches and add prefixes or suffixes to selected lines with a preview and one undo. Format JSON or append selected text to another scratch note
+- Drop image files into saved Markdown notes to insert relative links
+- Markdown tabs have Source, Document and Split views. Edit formatted text in place, tick tasks, jump to a heading and copy code blocks. ⇧⌘P switches to Split and back
+- The Document toolbar stays in the top right while you scroll. Style text, add links, change headings and lists, and insert tables or code blocks
+- Right-click text to format it or jump to its Markdown source. In tables, add or delete rows and columns from the toolbar or the right-click menu. Tab moves across cells and Return moves down
+- Choose the default view for Markdown files, reading width and line break behaviour in Settings → Editor
+- Start hidden at login keeps the editor out of the way when macOS opens Itsypad at login or after a restart. It's on by default in Settings → General. Opening Itsypad yourself or opening a file still shows the editor (#124)
+
+Improvements:
+- In Markdown Document view, press Tab to nest a list item under the previous one and Shift-Tab to move it back. This works on a new line after Return and on selected items, including their children. In text and code, Tab uses your editor indentation setting
+- Paste several lines into a list to create separate items. Pasting a checklist into a new task keeps its checkboxes and nesting
+- Use Shift-Up and Shift-Down to select across Markdown paragraphs, headings and lists. Format them together, turn them into a list or change their heading level. Undo restores the selection
+- In Markdown Document view, drag or use ⇧↑ and ⇧↓ to select several list items. Use the List menu to switch between bullets, numbers and tasks or remove the markers. One Undo restores the original list
+- The first line of a Markdown document sits closer to the toolbar
+- The file sidebar has its own background and a wider starting size. It remembers your preferred width and keeps folders expanded and the same file selected when the folder contents change
+- Settings now has a grouped sidebar, back and forward buttons and a separate About page. The title stays above the selected page as you resize the window
+- The tab menu in the window includes navigation, editing tools and Settings when the Dock icon is hidden
+
+Fixes:
+- Save As keeps track of the note you chose if your tabs change while the save dialog is open. Later iCloud changes to the scratch note leave the local file and its unsaved edits alone
+- Receiving a new note from iCloud keeps the keyboard in your current tab. Renaming a note on another device preserves the selection
+- Itsypad picks up the next valid edit if another app briefly removes a file or saves unreadable text
+- Upgrading from older versions keeps the original notes and clipboard history if the import fails
+- Switching between Markdown views keeps your place after scrolling
+- Clearing cells in a Markdown table without outer pipes keeps neighbouring values in their columns. You can edit missing cells in short rows and use the arrow keys to reach them
+- Inline images, reference links and hard line breaks stay in place when you edit a paragraph. Delete removes an inline image in one step
+- Combining bold, italic and inline code keeps formatting markers out of the rendered text
+- Selecting text in a Markdown code block works even when you drag into the margin. To remove the whole block, click the bin beside Copy, choose Delete code block from the context menu or press Delete with the code empty or fully selected
+- In code blocks, Tab and Shift-Tab indent and outdent lines. Pasting a matching Markdown fence keeps the following text outside the block
+- Backspace and forward Delete rejoin adjacent paragraphs or sibling list items. You can type over a selection spanning several table cells and keep typing after deleting a table
+- Numbered list markers keep a consistent colour when you select several rows. Clicking between checklist rows immediately puts the caret in the nearest row
+- The Markdown toolbar and outline button stay in place when you scroll past the top or bottom of a note
+- In Markdown Document view, you can delete or type over a selection that spans paragraphs and lists. Undo restores the text and the selection
+- Editing indented code keeps the code box, Copy button and original indentation. Wrapped paragraphs, multi-paragraph quotes and longer list items stay formatted as you type
+- Clicking between tasks, beside a checkbox or on a table border keeps the list or table formatted
+- Undo keeps edits to different rows separate and works after switching tabs or Markdown views
+- Undo restores the caret or selection in Markdown Document view so you can keep typing after undoing a deletion
+- In Markdown Document view, Backspace removes an empty list item and Return on an empty item ends the list. Arrow keys move between paragraphs, list items, code blocks and table cells. Empty checkboxes keep their own line
+- The tab menu shows a checkmark when Force plain text is on and refreshes the format when you toggle it
+- The Markdown view switcher follows the active pane, even when you open and close a tab quickly. Turning off Force plain text brings it back immediately for Markdown notes
+- Files that cannot be read as UTF-8 show an error and leave the current tab intact (#131)
+- Typing with a modifier or using a key combination interrupts a triple-tap shortcut (#132)
+- Saving a file and immediately undoing an edit no longer triggers a false external change warning
+- Markdown notes in the same folder can render independently without writing a hidden HTML file beside them
+- Clicking the menu bar icon with the editor in front opens the menu without flashing the window
+- Opening Settings no longer changes the login item, and Itsypad respects the menu bar visibility setting on launch
+
 ## 1.20.0
 
 Features:

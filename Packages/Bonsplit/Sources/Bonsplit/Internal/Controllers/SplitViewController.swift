@@ -5,6 +5,7 @@ import SwiftUI
 @Observable
 @MainActor
 final class SplitViewController {
+    var showsTabBar = true
     /// The root node of the split tree
     var rootNode: SplitNode
 

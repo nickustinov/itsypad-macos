@@ -18,40 +18,57 @@ import Cocoa
 //
 // This migration can be removed once we're confident no users remain on <=1.6.0.
 
+protocol LegacyKeyValueStore: AnyObject {
+    func data(forKey key: String) -> Data?
+    func removeObject(forKey key: String)
+    @discardableResult func synchronize() -> Bool
+}
+
+extension NSUbiquitousKeyValueStore: LegacyKeyValueStore {}
+
 final class KVSMigration {
-    private let flagKey: String
     private var observer: NSObjectProtocol?
 
-    /// - Parameters:
-    ///   - flagKey: UserDefaults key used to track whether migration has completed.
-    ///   - importData: Called with the KVS store. Return `true` if data was found and imported.
-    init(flagKey: String, importData: @escaping (NSUbiquitousKeyValueStore) -> Bool) {
-        self.flagKey = flagKey
-
+    /// The importer must persist the result before returning. A decoding or
+    /// write failure keeps both KVS keys and allows a retry on the next launch.
+    init(flagKey: String, key: String, deletedKey: String,
+         kvs: LegacyKeyValueStore = NSUbiquitousKeyValueStore.default,
+         importData: @escaping (Data) throws -> Void) {
         guard !UserDefaults.standard.bool(forKey: flagKey) else { return }
 
-        let kvs = NSUbiquitousKeyValueStore.default
+        func importIfAvailable() -> Bool {
+            guard let data = kvs.data(forKey: key) else { return false }
+            do {
+                try importData(data)
+                kvs.removeObject(forKey: key)
+                kvs.removeObject(forKey: deletedKey)
+                kvs.synchronize()
+                UserDefaults.standard.set(true, forKey: flagKey)
+            } catch {
+                NSLog("[KVS Migration] Failed to import \(key): \(error)")
+            }
+            return true
+        }
+
         kvs.synchronize()
+        if importIfAvailable() { return }
 
-        if importData(kvs) { return }
-
-        // synchronize() only hints the system to pull data -- KVS might not be
-        // available yet on first launch (e.g. slow network, fresh iCloud login).
-        // Register a one-shot observer: didChangeExternallyNotification fires
-        // once initial sync completes, at which point the data is either there
-        // or genuinely doesn't exist.
+        // Initial sync can arrive after launch. A failed import must not be
+        // confused with an empty store when recording the migration flag.
         observer = NotificationCenter.default.addObserver(
             forName: NSUbiquitousKeyValueStore.didChangeExternallyNotification,
             object: kvs, queue: .main
-        ) { [weak self] _ in
-            guard let self, !UserDefaults.standard.bool(forKey: self.flagKey) else { return }
-            _ = importData(kvs)
-            // Mark done after first notification regardless -- if no data was found,
-            // initial sync has completed and the KVS store is genuinely empty.
-            UserDefaults.standard.set(true, forKey: self.flagKey)
+        ) { [weak self] notification in
+            guard let self else { return }
+            if let keys = notification.userInfo?[NSUbiquitousKeyValueStoreChangedKeysKey] as? [String],
+               !keys.contains(key) { return }
             if let observer = self.observer {
                 NotificationCenter.default.removeObserver(observer)
                 self.observer = nil
+            }
+            guard !UserDefaults.standard.bool(forKey: flagKey) else { return }
+            if !importIfAvailable() {
+                UserDefaults.standard.set(true, forKey: flagKey)
             }
         }
     }

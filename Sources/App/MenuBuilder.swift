@@ -96,6 +96,20 @@ class MenuBuilder {
         return item
     }
 
+    func addTextTools(to menu: NSMenu) {
+        let tools = [
+            (String(localized: "batch.matches", defaultValue: "Edit matches…"), "text.magnifyingglass", #selector(AppDelegate.editMatches)),
+            (String(localized: "batch.lines", defaultValue: "Add prefix or suffix…"), "text.alignleft", #selector(AppDelegate.editLines)),
+            (String(localized: "batch.json", defaultValue: "Format JSON"), "curlybraces", #selector(AppDelegate.formatJSON)),
+            (String(localized: "batch.append", defaultValue: "Append to note…"), "note.text.badge.plus", #selector(AppDelegate.appendToNote))
+        ]
+        for (title, symbol, action) in tools {
+            let item = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
+            item.target = target
+            item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+        }
+    }
+
     func buildEditMenuItem() -> NSMenuItem {
         let menu = NSMenu(title: String(localized: "menu.edit", defaultValue: "Edit"))
 
@@ -176,6 +190,9 @@ class MenuBuilder {
         menu.addItem(findMenuItem)
 
         menu.addItem(.separator())
+        addTextTools(to: menu)
+
+        menu.addItem(.separator())
 
         let toggleChecklistItem = NSMenuItem(title: String(localized: "menu.edit.toggle_checklist", defaultValue: "Toggle checklist"), action: #selector(AppDelegate.toggleChecklistAction), keyEquivalent: "l")
         toggleChecklistItem.image = NSImage(systemSymbolName: "checklist", accessibilityDescription: nil)
@@ -214,6 +231,24 @@ class MenuBuilder {
         return item
     }
 
+    func addNavigation(to menu: NSMenu) {
+        let items = [
+            (String(localized: "menu.go_to", defaultValue: "Go to…"), "p", "arrow.right.circle", #selector(AppDelegate.goToAction)),
+            (String(localized: "menu.go_heading", defaultValue: "Go to heading…"), "", "list.bullet.indent", #selector(AppDelegate.goToHeading)),
+            (String(localized: "menu.go_line", defaultValue: "Go to line…"), "", "number", #selector(AppDelegate.goToLine))
+        ]
+        for (title, key, icon, action) in items {
+            let item = menu.addItem(withTitle: title, action: action, keyEquivalent: key)
+            item.target = target
+            item.image = NSImage(systemSymbolName: icon, accessibilityDescription: nil)
+        }
+        let focus = menu.addItem(withTitle: String(localized: "menu.focus", defaultValue: "Focus mode"),
+                                 action: #selector(AppDelegate.toggleFocusMode), keyEquivalent: "r")
+        focus.keyEquivalentModifierMask = [.command, .shift]
+        focus.target = target
+        focus.image = NSImage(systemSymbolName: "viewfinder", accessibilityDescription: nil)
+    }
+
     func buildViewMenuItem() -> NSMenuItem {
         let menu = NSMenu(title: String(localized: "menu.view", defaultValue: "View"))
 
@@ -228,6 +263,8 @@ class MenuBuilder {
         openFolderItem.target = target
         menu.addItem(openFolderItem)
 
+        menu.addItem(.separator())
+        addNavigation(to: menu)
         menu.addItem(.separator())
 
         let zoomInItem = NSMenuItem(title: String(localized: "menu.view.increase_font_size", defaultValue: "Increase font size"), action: #selector(AppDelegate.increaseFontSize), keyEquivalent: "+")
@@ -263,6 +300,17 @@ class MenuBuilder {
         pinItem.target = target
         menu.addItem(pinItem)
 
+        let markdown = NSMenuItem(title: "Markdown", action: nil, keyEquivalent: "")
+        let modes = NSMenu(title: markdown.title)
+        for mode in MarkdownMode.allCases {
+            let item = NSMenuItem(title: mode.title, action: #selector(AppDelegate.chooseMarkdownMode(_:)), keyEquivalent: "")
+            item.image = NSImage(systemSymbolName: mode.symbol, accessibilityDescription: nil)
+            item.representedObject = mode
+            item.target = target
+            modes.addItem(item)
+        }
+        markdown.submenu = modes
+        menu.addItem(markdown)
         let previewItem = NSMenuItem(title: String(localized: "menu.view.toggle_preview", defaultValue: "Toggle preview"), action: #selector(AppDelegate.togglePreviewAction), keyEquivalent: "p")
         previewItem.image = NSImage(systemSymbolName: "rectangle.split.2x1", accessibilityDescription: nil)
         previewItem.keyEquivalentModifierMask = [.command, .shift]

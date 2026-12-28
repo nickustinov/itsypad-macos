@@ -1,5 +1,6 @@
 import Bonsplit
 import Cocoa
+import Observation
 import SwiftUI
 
 private class EditorPanel: NSPanel {
@@ -55,13 +56,44 @@ private extension NSToolbarItem.Identifier {
     static let fileBrowser = NSToolbarItem.Identifier("fileBrowser")
 }
 
+extension NSToolbar {
+    @MainActor
+    func followMarkdownMode(of editor: EditorCoordinator) {
+        // A tab or pane can close without a selection callback. Read the final
+        // selection after Bonsplit finishes changing the layout.
+        let mode = withObservationTracking {
+            editor.markdownToolbarMode
+        } onChange: { [weak self, weak editor] in
+            DispatchQueue.main.async {
+                guard let editor else { return }
+                self?.followMarkdownMode(of: editor)
+            }
+        }
+
+        let index = items.firstIndex { $0.itemIdentifier == .markdownPreview }
+        guard let mode else {
+            if let index { removeItem(at: index) }
+            return
+        }
+        if index == nil {
+            let search = items.firstIndex { $0.itemIdentifier == .findReplace } ?? items.count
+            insertItem(withItemIdentifier: .markdownPreview, at: search)
+        }
+        if let group = items.first(where: { $0.itemIdentifier == .markdownPreview }) as? NSToolbarItemGroup,
+           let selected = MarkdownMode.allCases.firstIndex(of: mode), group.selectedIndex != selected {
+            group.selectedIndex = selected
+        }
+    }
+}
+
 @MainActor
 class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSToolbarDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem!
     private var editorWindow: NSPanel?
     private var editorCoordinator: EditorCoordinator?
     private var fileBrowserSplitVC: FileBrowserSplitViewController?
-    private var settingsWindow: NSWindow?
+    private var focusExit: NSTitlebarAccessoryViewController?
+    private lazy var settingsWindowController = SettingsWindowController()
     private var windowWasVisible = false
     private var workspaceObserver: Any?
     private var activationObserver: Any?
@@ -72,8 +104,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSTool
     private var isPinned = UserDefaults.standard.bool(forKey: "alwaysOnTop") {
         didSet { UserDefaults.standard.set(isPinned, forKey: "alwaysOnTop") }
     }
-    private var markdownObserver: Any?
-    private var showMarkdownPreview = false
     private var pendingFileURLs: [URL] = []
     private var tabSwitchMonitor: Any?
     private var globalSearchController: GlobalSearchController?
@@ -98,6 +128,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSTool
         setupEditorWindow(showWindow: shouldShowWindow)
         setupMainMenu()
         updateDockVisibility()
+        updateMenuBarVisibility()
 
         // Register hotkey
         HotkeyManager.shared.register()
@@ -163,24 +194,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSTool
             }
         }
 
-        markdownObserver = NotificationCenter.default.addObserver(
-            forName: EditorCoordinator.markdownStateChanged,
-            object: nil,
-            queue: .main
-        ) { [weak self] notification in
-            MainActor.assumeIsolated {
-                let isMarkdown = notification.userInfo?["isMarkdown"] as? Bool ?? false
-                let isPreviewing = notification.userInfo?["isPreviewing"] as? Bool ?? false
-                self?.updateMarkdownToolbarItem(isMarkdown: isMarkdown, isPreviewing: isPreviewing)
-            }
-        }
-
-        // Notifications during EditorCoordinator.init fire before the observer above is registered,
-        // so check the initial state now.
-        if let isMarkdown = editorCoordinator?.isCurrentTabMarkdown {
-            updateMarkdownToolbarItem(isMarkdown: isMarkdown, isPreviewing: false)
-        }
-
         if SettingsStore.shared.newTabOnLaunch {
             let hasEmptyTab = TabStore.shared.tabs.contains { $0.content.isEmpty && $0.fileURL == nil }
             if !hasEmptyTab {
@@ -241,28 +254,29 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSTool
 
     func application(_ sender: NSApplication, openFile filename: String) -> Bool {
         let url = URL(fileURLWithPath: filename)
-        showWindowAndOpen(url: url)
-        return true
+        return showWindowAndOpen(url: url)
     }
 
     func application(_ sender: NSApplication, openFiles filenames: [String]) {
+        var success = true
         for filename in filenames {
             let url = URL(fileURLWithPath: filename)
-            showWindowAndOpen(url: url)
+            if !showWindowAndOpen(url: url) { success = false }
         }
-        sender.reply(toOpenOrPrint: .success)
+        sender.reply(toOpenOrPrint: success ? .success : .failure)
     }
 
-    private func showWindowAndOpen(url: URL) {
+    @discardableResult
+    private func showWindowAndOpen(url: URL) -> Bool {
         guard let window = editorWindow else {
             pendingFileURLs.append(url)
-            return
+            return true
         }
         windowWasVisible = true
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         updateDockVisibility()
-        editorCoordinator?.openFile(url: url)
+        return editorCoordinator?.openFile(url: url) == true
     }
 
     // MARK: - Status item
@@ -274,7 +288,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSTool
             button.image = makeMenuBarIcon()
             button.action = #selector(statusItemClicked(_:))
             button.target = self
-            button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+            // Decide before mouse tracking can take key status from the editor.
+            button.sendAction(on: [.leftMouseDown, .rightMouseDown])
         }
     }
 
@@ -295,27 +310,35 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSTool
 
     @objc private func statusItemClicked(_ sender: NSStatusBarButton) {
         let event = NSApp.currentEvent
-        let windowInFront = editorWindow.map { $0.isVisible && $0.isKeyWindow } ?? true
+        let keyWindow = NSApp.keyWindow
+        let windowInFront = editorWindow.map { window in
+            StatusItemClick.windowInFront(
+                visibleHere: window.isVisible && !window.isMiniaturized && window.isOnActiveSpace,
+                isKey: window.isKeyWindow,
+                appIsActive: NSApp.isActive,
+                hasOtherKeyWindow: keyWindow != nil && keyWindow !== window && keyWindow !== sender.window
+            )
+        } ?? false
         if StatusItemClick.opensMenu(
             type: event?.type,
             modifiers: event?.modifierFlags ?? [],
             windowInFront: windowInFront
         ) {
-            showMenu()
+            showMenu(windowIsActive: windowInFront)
         } else {
             showItsypad()
         }
     }
 
-    private func showMenu() {
+    private func showMenu(windowIsActive: Bool) {
         let menu = NSMenu()
 
-        let windowIsActive = editorWindow?.isKeyWindow == true
         let toggleTitle = windowIsActive
             ? String(localized: "statusbar.hide", defaultValue: "Hide Itsypad")
             : String(localized: "statusbar.show", defaultValue: "Show Itsypad")
         let toggleIcon = windowIsActive ? "macwindow.badge.minus" : "macwindow"
-        let showItem = NSMenuItem(title: toggleTitle, action: #selector(showItsypad), keyEquivalent: "")
+        let action = windowIsActive ? #selector(hideItsypad) : #selector(showItsypad)
+        let showItem = NSMenuItem(title: toggleTitle, action: action, keyEquivalent: "")
         showItem.image = NSImage(systemSymbolName: toggleIcon, accessibilityDescription: nil)
         showItem.target = self
         if let keys = SettingsStore.shared.shortcutKeys {
@@ -385,7 +408,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSTool
 
         let splitVC = FileBrowserSplitViewController(contentView: contentContainer)
         splitVC.onFileSelected = { [weak coordinator] url in
-            coordinator?.openFile(url: url)
+            coordinator?.openBrowserFile(url)
         }
         fileBrowserSplitVC = splitVC
 
@@ -412,6 +435,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSTool
         toolbar.delegate = self
         toolbar.displayMode = .iconOnly
         panel.toolbar = toolbar
+        toolbar.followMarkdownMode(of: coordinator)
 
         editorWindow = panel
 
@@ -427,7 +451,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSTool
     }
 
     private func applyWindowAppearance() {
-        let theme = EditorTheme.current(for: SettingsStore.shared.appearanceOverride)
+        let theme = editorCoordinator?.cssTheme ?? EditorTheme.current(for: SettingsStore.shared.appearanceOverride)
+        fileBrowserSplitVC?.applyTheme(theme)
         editorWindow?.appearance = NSAppearance(named: theme.isDark ? .darkAqua : .aqua)
 
         // Set window background to theme color so Bonsplit's tab bar picks it up
@@ -436,48 +461,54 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSTool
         editorWindow?.backgroundColor = tabBarBg
     }
 
-    func toggleWindow() {
+    @objc private func showItsypad() {
         guard let window = editorWindow else { return }
-
-        if window.isKeyWindow {
-            windowWasVisible = false
-            window.orderOut(nil)
-        } else {
-            windowWasVisible = true
-            window.makeKeyAndOrderFront(nil)
-            NSApp.activate(ignoringOtherApps: true)
-        }
+        windowWasVisible = true
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
         updateDockVisibility()
+    }
+
+    @objc private func hideItsypad() {
+        windowWasVisible = false
+        editorWindow?.orderOut(nil)
+        updateDockVisibility()
+    }
+
+    func toggleWindow() {
+        if editorWindow?.isKeyWindow == true {
+            hideItsypad()
+        } else {
+            showItsypad()
+        }
     }
 
     func toggleClipboard() {
-        guard let window = editorWindow else { return }
-
-        if window.isKeyWindow {
-            windowWasVisible = false
-            window.orderOut(nil)
+        if editorWindow?.isKeyWindow == true {
+            hideItsypad()
         } else {
-            windowWasVisible = true
-            window.makeKeyAndOrderFront(nil)
-            NSApp.activate(ignoringOtherApps: true)
+            showItsypad()
             editorCoordinator?.selectClipboardTab()
         }
-        updateDockVisibility()
     }
 
     private func updateDockVisibility() {
-        NSApp.setActivationPolicy(SettingsStore.shared.showInDock ? .regular : .accessory)
+        let policy: NSApplication.ActivationPolicy = SettingsStore.shared.showInDock ? .regular : .accessory
+        if NSApp.activationPolicy() != policy {
+            NSApp.setActivationPolicy(policy)
+        }
     }
 
     private func updateMenuBarVisibility() {
         statusItem.isVisible = SettingsStore.shared.showInMenuBar
     }
 
+
     // MARK: - NSToolbarDelegate
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
         var items: [NSToolbarItem.Identifier] = [.fileBrowser, .newTab, .openFile, .saveFile, .flexibleSpace, .tabSwitcher, .space]
-        if showMarkdownPreview {
+        if editorCoordinator?.markdownToolbarMode != nil {
             items.append(.markdownPreview)
         }
         items.append(.findReplace)
@@ -490,6 +521,18 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSTool
 
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier itemIdentifier: NSToolbarItem.Identifier, willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
         switch itemIdentifier {
+        case .markdownPreview:
+            let modes = MarkdownMode.allCases
+            let group = NSToolbarItemGroup(itemIdentifier: itemIdentifier,
+                images: modes.map { NSImage(systemSymbolName: $0.symbol, accessibilityDescription: $0.title) ?? NSImage() },
+                selectionMode: .selectOne, labels: modes.map(\.title),
+                target: self, action: #selector(markdownModeClicked(_:)))
+            group.label = "Markdown"
+            group.visibilityPriority = .high
+            group.autovalidates = false
+            group.selectedIndex = modes.firstIndex(of: editorCoordinator?.markdownMode ?? .source) ?? 0
+            for (item, mode) in zip(group.subitems, modes) { item.toolTip = mode.title }
+            return group
         case .fileBrowser:
             let item = NSToolbarItem(itemIdentifier: itemIdentifier)
             item.image = NSImage(systemSymbolName: "sidebar.left", accessibilityDescription: String(localized: "toolbar.sidebar", defaultValue: "Sidebar"))
@@ -531,19 +574,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSTool
             item.toolTip = String(localized: "toolbar.save_file", defaultValue: "Save file")
             item.target = self
             item.action = #selector(saveFileAction)
-        case .markdownPreview:
-            let isPreviewing = currentSelectedTabID().flatMap { editorCoordinator?.isPreviewActive(for: $0) } ?? false
-            item.image = NSImage(systemSymbolName: isPreviewing ? "rectangle.split.2x1.fill" : "rectangle.split.2x1", accessibilityDescription: String(localized: "toolbar.preview", defaultValue: "Preview"))
-            item.label = String(localized: "toolbar.preview", defaultValue: "Preview")
-            item.toolTip = String(localized: "toolbar.toggle_preview", defaultValue: "Toggle markdown preview (⇧⌘P)")
-            item.target = self
-            item.action = #selector(togglePreviewAction)
         case .findReplace:
             item.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: String(localized: "toolbar.search", defaultValue: "Search"))
             item.label = String(localized: "toolbar.search", defaultValue: "Search")
-            item.toolTip = String(localized: "toolbar.search_all_tabs", defaultValue: "Search all tabs (⇧⌘F)")
+            item.toolTip = String(localized: "toolbar.search_all_tabs", defaultValue: "Search tabs, files and text (⌘P)")
             item.target = self
-            item.action = #selector(globalSearchAction)
+            item.action = #selector(goToAction)
         default:
             return nil
         }
@@ -554,34 +590,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSTool
     // MARK: - Settings
 
     @objc func openSettings() {
-        if let window = settingsWindow {
-            window.makeKeyAndOrderFront(nil)
-            NSApp.activate(ignoringOtherApps: true)
-            return
-        }
-
-        let settingsView = SettingsView()
-        let hostingController = NSHostingController(rootView: settingsView)
-
-        let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 600, height: 400),
-            styleMask: [.titled, .closable, .resizable, .fullSizeContentView],
-            backing: .buffered,
-            defer: false
-        )
-        window.title = String(localized: "settings.title", defaultValue: "Itsypad settings")
-        window.contentViewController = hostingController
-        window.isReleasedWhenClosed = false
-
-        let toolbar = NSToolbar(identifier: "SettingsToolbar")
-        toolbar.displayMode = .iconOnly
-        window.toolbar = toolbar
-
-        window.center()
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
-
-        settingsWindow = window
+        settingsWindowController.showWindow(self)
     }
 
     // MARK: - Main menu
@@ -603,10 +612,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSTool
     }
 
     // MARK: - Menu actions
-
-    @objc private func showItsypad() {
-        toggleWindow()
-    }
 
     #if !APPSTORE
     @objc func checkForUpdates() {
@@ -636,6 +641,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSTool
     }
 
     @objc func findAction(_ sender: NSMenuItem) {
+        if editorCoordinator?.markdownMode == .document {
+            editorCoordinator?.setMarkdownMode(.source)
+            DispatchQueue.main.async { [weak self] in self?.findAction(sender) }
+            return
+        }
         guard let textView = editorCoordinator?.activeTextView() else { return }
 
         // Cmd+F toggles the in-tab find bar: close it if it's already showing.
@@ -753,26 +763,13 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSTool
         NSWorkspace.shared.open(url)
     }
 
-    private func currentSelectedTabID() -> TabID? {
-        guard let focusedPaneId = editorCoordinator?.controller.focusedPaneId else { return nil }
-        return editorCoordinator?.controller.selectedTab(inPane: focusedPaneId)?.id
+    @objc func chooseMarkdownMode(_ sender: NSMenuItem) {
+        if let mode = sender.representedObject as? MarkdownMode { editorCoordinator?.setMarkdownMode(mode) }
     }
 
-    private func updateMarkdownToolbarItem(isMarkdown: Bool, isPreviewing: Bool) {
-        guard let window = editorWindow else { return }
-
-        if isMarkdown != showMarkdownPreview {
-            showMarkdownPreview = isMarkdown
-            let toolbar = NSToolbar(identifier: "EditorToolbar")
-            toolbar.delegate = self
-            toolbar.displayMode = .iconOnly
-            window.toolbar = toolbar
-        } else if isMarkdown, let item = window.toolbar?.items.first(where: { $0.itemIdentifier == .markdownPreview }) {
-            item.image = NSImage(
-                systemSymbolName: isPreviewing ? "rectangle.split.2x1.fill" : "rectangle.split.2x1",
-                accessibilityDescription: "Preview"
-            )
-        }
+    @objc private func markdownModeClicked(_ sender: NSToolbarItemGroup) {
+        guard MarkdownMode.allCases.indices.contains(sender.selectedIndex) else { return }
+        editorCoordinator?.setMarkdownMode(MarkdownMode.allCases[sender.selectedIndex])
     }
 
     private func buildTabSwitcherMenu() -> NSMenu {
@@ -788,6 +785,15 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSTool
         dummy.isHidden = true
         menu.addItem(dummy)
         guard let coordinator = editorCoordinator else { return }
+        MenuBuilder(target: self).addNavigation(to: menu)
+        menu.addItem(.separator())
+        MenuBuilder(target: self).addTextTools(to: menu)
+        menu.addItem(.separator())
+        let settings = menu.addItem(withTitle: String(localized: "menu.app.settings", defaultValue: "Settings..."),
+                                    action: #selector(openSettings), keyEquivalent: "")
+        settings.target = self
+        settings.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: nil)
+        menu.addItem(.separator())
         for entry in coordinator.tabListForMenu() {
             let item = NSMenuItem(title: entry.title, action: #selector(switchToTab(_:)), keyEquivalent: "")
             item.target = self
@@ -802,29 +808,115 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSTool
         editorCoordinator?.controller.selectTab(tabID)
     }
 
-    @objc func globalSearchAction() {
+    @objc func toggleFocusMode() {
         guard let window = editorWindow else { return }
-        if !window.isVisible {
-            windowWasVisible = true
-            window.makeKeyAndOrderFront(nil)
-            NSApp.activate(ignoringOtherApps: true)
-            updateDockVisibility()
-        }
-
-        let controller: GlobalSearchController
-        if let existing = globalSearchController {
-            controller = existing
+        let frame = window.frame
+        let settings = SettingsStore.shared
+        settings.focusMode.toggle()
+        editorCoordinator?.controller.showsTabBar = !settings.focusMode
+        fileBrowserSplitVC?.setFocusMode(settings.focusMode)
+        window.toolbar?.isVisible = !settings.focusMode
+        if settings.focusMode {
+            let button = NSButton(title: String(localized: "menu.exit_focus", defaultValue: "Exit focus mode"),
+                                  target: self, action: #selector(toggleFocusMode))
+            button.bezelStyle = .inline
+            button.sizeToFit()
+            let accessory = NSTitlebarAccessoryViewController()
+            accessory.layoutAttribute = .right
+            let container = NSView(frame: NSRect(x: 0, y: 0, width: button.frame.width + 12, height: button.frame.height))
+            container.addSubview(button)
+            accessory.view = container
+            window.addTitlebarAccessoryViewController(accessory)
+            focusExit = accessory
         } else {
-            controller = GlobalSearchController()
-            controller.tabsProvider = {
-                TabStore.shared.tabs.map { GlobalSearch.Source(id: $0.id, name: $0.name, content: $0.content) }
-            }
-            controller.onReveal = { [weak self] tabID, range in
-                self?.editorCoordinator?.revealMatch(tabStoreID: tabID, range: range)
-            }
-            globalSearchController = controller
+            focusExit?.removeFromParent()
+            focusExit = nil
         }
-        controller.toggle(over: window)
+        if !window.styleMask.contains(.fullScreen) {
+            window.setFrame(frame, display: true)
+        }
+    }
+
+    @objc func editMatches() { presentEdits(lines: false) }
+    @objc func editLines() { presentEdits(lines: true) }
+
+    private func presentEdits(lines: Bool) {
+        guard let parent = editorWindow, let view = editorCoordinator?.activeTextView(),
+              let batch = BatchEdit(text: view.string, selection: view.selectedRange(), lines: lines) else { return }
+        let sheet = NSWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: false)
+        sheet.isReleasedWhenClosed = false
+        let content = BatchEditView(batch: batch) { [weak parent, weak sheet, weak view, weak self] edit in
+            guard let parent, let sheet, parent.attachedSheet === sheet else { return }
+            parent.endSheet(sheet)
+            guard let edit else { return }
+            guard let view, self?.editorCoordinator?.activeTextView() === view,
+                  view.string.utf16.elementsEqual((batch.source as String).utf16), edit.apply(to: view) else {
+                let alert = NSAlert()
+                alert.messageText = String(localized: "batch.changed", defaultValue: "The note changed. Review the matches again.")
+                alert.runModal()
+                return
+            }
+            view.scrollRangeToVisible(view.selectedRange())
+        }
+        sheet.contentViewController = NSHostingController(rootView: content)
+        sheet.setContentSize(sheet.contentView!.fittingSize)
+        parent.beginSheet(sheet)
+    }
+
+    @objc func formatJSON() {
+        guard let view = editorCoordinator?.activeTextView() else { return }
+        let selection = view.selectedRange()
+        let original = selection.length == 0 ? view.string : (view.string as NSString).substring(with: selection)
+        do {
+            let formatted = try JSONIndent.format(original, indent: SettingsStore.shared.indentString)
+            guard !formatted.utf16.elementsEqual(original.utf16) else { return }
+            let start = selection.length == 0 ? 0 : selection.location
+            if MarkdownEdit(location: start, removed: original, replacement: formatted).apply(to: view) {
+                view.setSelectedRange(NSRange(location: start, length: selection.length > 0 ? formatted.utf16.count : 0))
+            }
+        } catch {
+            let alert = NSAlert()
+            alert.messageText = String(localized: "batch.invalid_json", defaultValue: "Select valid JSON or open a JSON document.")
+            alert.runModal()
+        }
+    }
+
+    @objc func appendToNote() {
+        guard let coordinator = editorCoordinator, let view = coordinator.activeTextView(),
+              view.selectedRange().length > 0 else { return }
+        let text = (view.string as NSString).substring(with: view.selectedRange())
+        let notes = coordinator.appendTargets
+        guard !notes.isEmpty else { return }
+        let menu = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 280, height: 26))
+        for (index, note) in notes.enumerated() {
+            menu.menu?.addItem(withTitle: "\(index + 1). \(note.name)", action: nil, keyEquivalent: "")
+        }
+        menu.selectItem(at: 0)
+        let alert = NSAlert()
+        alert.messageText = String(localized: "batch.append", defaultValue: "Append to note…")
+        alert.accessoryView = menu
+        alert.addButton(withTitle: String(localized: "batch.apply", defaultValue: "Apply"))
+        alert.addButton(withTitle: String(localized: "alert.save_changes.cancel", defaultValue: "Cancel"))
+        guard alert.runModal() == .alertFirstButtonReturn, notes.indices.contains(menu.indexOfSelectedItem) else { return }
+        coordinator.append(text, to: notes[menu.indexOfSelectedItem].id)
+    }
+
+    @objc func goToAction() { presentSearch(.all) }
+    @objc func goToHeading() { presentSearch(.headings) }
+    @objc func goToLine() { presentSearch(.line) }
+    @objc func globalSearchAction() { presentSearch(.text) }
+
+    private func presentSearch(_ scope: SearchQuery.Scope) {
+        guard let window = editorWindow, let coordinator = editorCoordinator else { return }
+        if !window.isVisible { showItsypad() }
+        if FileTreeStore.shared.rootURL == nil { FileTreeStore.shared.restoreFolder() }
+        if globalSearchController == nil {
+            let picker = GlobalSearchController()
+            picker.navigationProvider = { [weak coordinator] in coordinator?.navigationTabs() ?? ([], nil) }
+            picker.onNavigate = { [weak coordinator] target in coordinator?.navigate(to: target) }
+            globalSearchController = picker
+        }
+        globalSearchController?.toggle(over: window, scope: scope)
     }
 
     // MARK: - NSMenuDelegate
@@ -885,6 +977,21 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSTool
     }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if [#selector(editMatches), #selector(editLines), #selector(formatJSON), #selector(appendToNote)].contains(where: { $0 == menuItem.action }) {
+            guard let coordinator = editorCoordinator, coordinator.markdownMode != .document,
+                  let view = coordinator.activeTextView(), !view.hasMarkedText(), editorWindow?.attachedSheet == nil else { return false }
+            let selection = view.selectedRange()
+            if menuItem.action == #selector(appendToNote) {
+                return selection.length > 0 && !coordinator.appendTargets.isEmpty
+            }
+            if menuItem.action == #selector(editMatches), selection.length == 0 {
+                return BatchEdit.wordRange(in: view.string as NSString, at: selection.location) != nil
+            }
+            return true
+        }
+        if menuItem.action == #selector(toggleFocusMode) {
+            menuItem.state = SettingsStore.shared.focusMode ? .on : .off
+        }
         if menuItem.action == #selector(toggleLineNumbers) {
             menuItem.state = SettingsStore.shared.showLineNumbers ? .on : .off
         }
@@ -897,14 +1004,16 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, NSTool
         if menuItem.action == #selector(toggleFileBrowser) {
             menuItem.state = fileBrowserSplitVC?.isSidebarVisible == true ? .on : .off
         }
-        if menuItem.action == #selector(togglePreviewAction) {
-            let isMarkdown = editorCoordinator?.isCurrentTabMarkdown ?? false
-            if isMarkdown, let tabID = currentSelectedTabID() {
-                menuItem.state = editorCoordinator?.isPreviewActive(for: tabID) ?? false ? .on : .off
-            } else {
-                menuItem.state = .off
-            }
-            return isMarkdown
+        if menuItem.action == #selector(togglePreviewAction) || menuItem.action == #selector(chooseMarkdownMode(_:)) {
+            let mode = menuItem.representedObject as? MarkdownMode ?? .split
+            let current = editorCoordinator?.markdownToolbarMode
+            menuItem.state = current == mode ? .on : .off
+            return current != nil
+        }
+        if editorCoordinator?.markdownMode == .document,
+           [#selector(toggleChecklistAction), #selector(indentAction), #selector(outdentAction),
+            #selector(moveLineUpAction), #selector(moveLineDownAction)].contains(where: { $0 == menuItem.action }) {
+            return false
         }
         return true
     }

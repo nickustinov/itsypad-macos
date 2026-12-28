@@ -1,11 +1,52 @@
 import XCTest
+import JavaScriptCore
 @testable import ItsypadCore
+
+// Exercise the exact bundled parser and page template without a web process.
+private extension MarkdownRenderer {
+    static let context: JSContext = {
+        let context = JSContext()!
+        context.evaluateScript(engine)
+        return context
+    }()
+
+    func run(_ method: String, _ source: String) -> String {
+        Self.context.objectForKeyedSubscript("markdownEngine")!
+            .invokeMethod(method, withArguments: [source]).toString()
+    }
+
+    func render(markdown: String, theme: EditorTheme) -> String {
+        Self.html(body: run("render", markdown), themeCSS: themeCSS(theme, syntax: "auto", width: 680, fontSize: 14))
+    }
+
+    func stripFrontmatter(_ markdown: String) -> String { run("stripFrontmatter", markdown) }
+}
 
 final class MarkdownRendererTests: XCTestCase {
     private static let renderer = MarkdownRenderer()
     private let theme = EditorTheme.dark
 
     // MARK: - Basic markdown
+
+    func testUntrustedContentCannotAddScriptsControlsOrEventHandlers() {
+        let content = """
+        <script>alert('hello')</script>
+
+        <input type="checkbox" onclick="alert(1)">
+
+        [unsafe](javascript:alert(1))
+
+        ![alt](file:///outside.png)
+
+        ![local](images/photo.png)
+        """
+        let html = Self.renderer.run("render", content)
+        XCTAssertFalse(html.contains("<script"))
+        XCTAssertFalse(html.contains("<input"))
+        XCTAssertFalse(html.contains("href=\"javascript"))
+        XCTAssertFalse(html.contains("file:///"))
+        XCTAssertTrue(html.contains("itsypad-image://local/images/photo.png"))
+    }
 
     func testRenderHeading() {
         let html = Self.renderer.render(markdown: "# Hello", theme: theme)
@@ -151,7 +192,7 @@ final class MarkdownRendererTests: XCTestCase {
     }
 
     func testRenderHighlightMarkerNotTriggeredBySingleEquals() {
-        let html = Self.renderer.render(markdown: "a = b and c = d", theme: theme)
+        let html = Self.renderer.run("render", "a = b and c = d")
         XCTAssertFalse(html.contains("<mark>"), "Single equals should not trigger highlight")
     }
 

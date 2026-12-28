@@ -1,4 +1,6 @@
 import Cocoa
+import ImageIO
+import UniformTypeIdentifiers
 
 enum ClipboardContentKind: String, Codable {
     case text
@@ -28,15 +30,22 @@ struct ClipboardEntry: Identifiable, Codable, Equatable {
 }
 
 class ClipboardStore {
-    static let shared = ClipboardStore()
+    static let shared = ClipboardStore(cloud: CloudSyncEngine.shared)
+    private let cloud: CloudChangeRecorder?
 
     var entries: [ClipboardEntry] = []
+    private(set) var pins: [ClipboardEntry] = []
+    private let pinsFile: JSONFile<[ClipboardEntry]>
 
     private var timer: Timer?
     private var lastChangeCount: Int
+    private var lastApplication: String?
+    private var captureGeneration = 0
+    private var pendingCount = 0
+    private(set) var pendingCapture: Task<Void, Never>?
     private var saveDebounceWork: DispatchWorkItem?
     private var lastPruneDate: Date = .distantPast
-    private let storageURL: URL
+    private let historyFile: JSONFile<[ClipboardEntry]>
     let imagesDirectory: URL
 
     static let didChangeNotification = Notification.Name("clipboardStoreDidChange")
@@ -51,16 +60,15 @@ class ClipboardStore {
     private let maxEntries = 1000
     private var kvsMigration: KVSMigration?
 
-    init(storageURL: URL? = nil, imagesDirectory: URL? = nil) {
+    init(storageURL: URL? = nil, imagesDirectory: URL? = nil, cloud: CloudChangeRecorder? = nil) {
+        self.cloud = cloud
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
         let itsypadDir = appSupport.appendingPathComponent("Itsypad")
         try? FileManager.default.createDirectory(at: itsypadDir, withIntermediateDirectories: true)
 
-        if let storageURL {
-            self.storageURL = storageURL
-        } else {
-            self.storageURL = itsypadDir.appendingPathComponent("clipboard.json")
-        }
+        let url = storageURL ?? itsypadDir.appendingPathComponent("clipboard.json")
+        historyFile = JSONFile(url)
+        pinsFile = JSONFile(url.appendingPathExtension("pins"))
 
         if let imagesDirectory {
             self.imagesDirectory = imagesDirectory
@@ -70,11 +78,17 @@ class ClipboardStore {
 
         try? FileManager.default.createDirectory(at: self.imagesDirectory, withIntermediateDirectories: true)
 
-        lastChangeCount = NSPasteboard.general.changeCount
-        ClipboardStore.migrateLegacyData(to: self.storageURL, imagesDir: self.imagesDirectory)
-        restoreEntries()
-        kvsMigration = KVSMigration(flagKey: "kvsClipboardMigrated") { [weak self] kvs in
-            self?.importKVSClipboard(from: kvs) ?? false
+        lastChangeCount = storageURL == nil ? NSPasteboard.general.changeCount : -1
+        if storageURL == nil {
+            ClipboardStore.migrateLegacyData(to: url, imagesDir: self.imagesDirectory)
+        }
+        entries = historyFile.restore() ?? []
+        pins = pinsFile.restore() ?? []
+        guard storageURL == nil else { return }
+        kvsMigration = KVSMigration(flagKey: "kvsClipboardMigrated", key: "clipboard",
+                                    deletedKey: "deletedClipboardIDs") { [weak self] data in
+            guard let self else { throw CancellationError() }
+            try self.importKVSClipboard(data)
         }
     }
 
@@ -84,8 +98,13 @@ class ClipboardStore {
         // Called on every settings change – invalidate the previous timer or
         // each call leaks another poller that keeps recording clipboard
         // history even after monitoring is turned off
+        if timer == nil {
+            NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(applicationActivated),
+                name: NSWorkspace.didActivateApplicationNotification, object: nil)
+        }
         timer?.invalidate()
         lastChangeCount = NSPasteboard.general.changeCount
+        lastApplication = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
         pruneExpiredEntries()
         timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             self?.checkPasteboard()
@@ -95,7 +114,17 @@ class ClipboardStore {
     func stopMonitoring() {
         timer?.invalidate()
         timer = nil
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
+        cancelCaptures()
         saveEntries()
+    }
+
+    @objc private func applicationActivated(_ notification: Notification) {
+        let current = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+        let settings = SettingsStore.shared
+        guard !settings.clipboardExcludedApps.isEmpty else { return }
+        poll(.general, frontmost: current?.bundleIdentifier, excludedApps: settings.clipboardExcludedApps,
+             limit: settings.clipboardMaxMB * 1_000_000)
     }
 
     private func checkPasteboard() {
@@ -104,44 +133,116 @@ class ClipboardStore {
             pruneExpiredEntries()
         }
 
-        let pasteboard = NSPasteboard.general
+        let settings = SettingsStore.shared
+        poll(.general, frontmost: NSWorkspace.shared.frontmostApplication?.bundleIdentifier,
+             excludedApps: settings.clipboardExcludedApps, limit: settings.clipboardMaxMB * 1_000_000)
+    }
+
+    func poll(_ pasteboard: NSPasteboard, frontmost: String?, excludedApps: [String], limit: Int = 0) {
+        let previous = lastApplication
+        lastApplication = frontmost
         let currentCount = pasteboard.changeCount
         guard currentCount != lastChangeCount else { return }
         lastChangeCount = currentCount
 
-        record(pasteboard)
+        // A copy followed by an app switch can land between timer ticks.
+        // For unmarked copies, reject an ambiguous change across either
+        // boundary of an excluded app before reading the pasteboard body.
+        let source = pasteboard.string(forType: .init("org.nspasteboard.source")) ?? ""
+        if source.isEmpty, let previous, excludedApps.contains(previous) { return }
+        guard currentCount == pasteboard.changeCount else { return }
+        record(pasteboard, source: source.isEmpty ? frontmost : source, excludedApps: excludedApps, limit: limit)
     }
 
     /// Adds what's on the pasteboard to the history, unless the app it came from asks for it not to be kept.
-    func record(_ pasteboard: NSPasteboard) {
+    func record(_ pasteboard: NSPasteboard, source: String? = nil, excludedApps: [String] = [], limit: Int = 0) {
+        let count = pasteboard.changeCount
+        if let source, excludedApps.contains(source) { return }
         guard pasteboard.availableType(from: Self.unrecordedTypes) == nil else { return }
 
-        // Priority 1: image
-        if let image = NSImage(pasteboard: pasteboard), image.isValid,
-           let tiffData = image.tiffRepresentation,
-           let bitmap = NSBitmapImageRep(data: tiffData),
-           let pngData = bitmap.representation(using: .png, properties: [:]) {
-            let fileName = "\(UUID().uuidString).png"
-            let fileURL = imagesDirectory.appendingPathComponent(fileName)
-            do {
-                try pngData.write(to: fileURL, options: .atomic)
-                let entry = ClipboardEntry(kind: .image, imageFileName: fileName)
-                insertEntry(entry)
-            } catch {
-                NSLog("Failed to save clipboard image: \(error)")
+        // Snapshot the bytes while the pasteboard still belongs to this copy.
+        // Common image types never pass through an uncompressed NSImage on main.
+        let image = pasteboard.data(forType: .png) ?? pasteboard.data(forType: .tiff)
+            ?? NSImage(pasteboard: pasteboard)?.tiffRepresentation
+        let text = image == nil ? pasteboard.string(forType: .string) : nil
+        guard count == pasteboard.changeCount else { return }
+        if image == nil {
+            guard let text, limit <= 0 || text.utf8.count <= limit,
+                  !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+            if pendingCapture == nil {
+                if entries.first?.text != text { insertEntry(ClipboardEntry(text: text)) }
+                return
             }
-            return
         }
 
-        // Priority 2: text
-        guard let text = pasteboard.string(forType: .string),
-              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        // Preserve copy order even when a large screenshot is followed by
+        // text. Consecutive images compare against the last committed entry.
+        let previous = pendingCapture
+        let generation = captureGeneration
+        let timestamp = Date()
+        pendingCount += 1
+        pendingCapture = Task { @MainActor [weak self] in
+            await previous?.value
+            guard let self, generation == self.captureGeneration else { return }
+            defer {
+                if generation == self.captureGeneration {
+                    self.pendingCount -= 1
+                    if self.pendingCount == 0 { self.pendingCapture = nil }
+                }
+            }
+            if let image {
+                let folder = self.imagesDirectory
+                var candidates = self.pins.compactMap(\.imageFileName)
+                if let name = self.entries.first?.imageFileName { candidates.append(name) }
+                let filename = await Task.detached(priority: .utility) { [candidates] in
+                    Self.saveImage(image, in: folder, comparing: candidates, limit: limit)
+                }.value
+                if let filename {
+                    guard generation == self.captureGeneration else {
+                        try? FileManager.default.removeItem(at: folder.appendingPathComponent(filename))
+                        return
+                    }
+                    self.insertEntry(ClipboardEntry(kind: .image, imageFileName: filename, timestamp: timestamp))
+                }
+            } else if let text, self.entries.first?.text != text {
+                self.insertEntry(ClipboardEntry(text: text, timestamp: timestamp))
+            }
+        }
+    }
 
-        // Deduplicate consecutive identical text
-        if let last = entries.first, last.kind == .text, last.text == text { return }
+    private static func saveImage(_ data: Data, in folder: URL, comparing names: [String], limit: Int) -> String? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        let png: Data
+        if CGImageSourceGetType(source) as String? == UTType.png.identifier {
+            png = data
+        } else {
+            let buffer = NSMutableData()
+            guard let destination = CGImageDestinationCreateWithData(buffer, UTType.png.identifier as CFString, 1, nil)
+            else { return nil }
+            CGImageDestinationAddImageFromSource(destination, source, 0, nil)
+            guard CGImageDestinationFinalize(destination) else { return nil }
+            png = buffer as Data
+        }
+        guard limit <= 0 || png.count <= limit else { return nil }
+        for name in names {
+            let url = folder.appendingPathComponent(name)
+            guard (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) == png.count else { continue }
+            if (try? Data(contentsOf: url, options: .mappedIfSafe)) == png { return nil }
+        }
+        let name = UUID().uuidString + ".png"
+        do {
+            try png.write(to: folder.appendingPathComponent(name), options: .atomic)
+            return name
+        } catch {
+            NSLog("Failed to save clipboard image: \(error)")
+            return nil
+        }
+    }
 
-        let entry = ClipboardEntry(kind: .text, text: text)
-        insertEntry(entry)
+    private func cancelCaptures() {
+        captureGeneration += 1
+        pendingCount = 0
+        pendingCapture = nil
     }
 
     private func insertEntry(_ entry: ClipboardEntry) {
@@ -151,13 +252,13 @@ class ClipboardStore {
         while entries.count > maxEntries {
             let evicted = entries.removeLast()
             if evicted.kind == .text {
-                CloudSyncEngine.shared.recordDeleted(evicted.id)
+                cloud?.recordDeleted(evicted.id)
             }
             cleanupImageFile(for: evicted)
         }
 
         if entry.kind == .text {
-            CloudSyncEngine.shared.recordChanged(entry.id)
+            cloud?.recordChanged(entry.id)
         }
 
         scheduleSave()
@@ -166,8 +267,43 @@ class ClipboardStore {
 
     // MARK: - Actions
 
-    func copyToClipboard(_ entry: ClipboardEntry) {
-        let pasteboard = NSPasteboard.general
+    // Pins have independent IDs and image files. Only entries participate in
+    // CloudKit, retention, and Clear history. Commit the local index atomically.
+    private func savePins(_ updated: [ClipboardEntry]) throws {
+        try pinsFile.write(updated)
+        pins = updated
+        NotificationCenter.default.post(name: Self.didChangeNotification, object: nil)
+    }
+
+    func isPinned(_ id: UUID) -> Bool {
+        pins.contains { $0.id == id }
+    }
+
+    func togglePin(_ entry: ClipboardEntry) throws {
+        if isPinned(entry.id) {
+            try savePins(pins.filter { $0.id != entry.id })
+            cleanupImageFile(for: entry)
+            return
+        }
+        guard entries.contains(where: { $0.id == entry.id }) else { return }
+        var imageName: String?
+        if let name = entry.imageFileName {
+            guard !pins.contains(where: { $0.imageFileName == "pin-" + name }) else { return }
+            let copy = "pin-" + name
+            try FileManager.default.copyItem(at: imagesDirectory.appendingPathComponent(name),
+                                             to: imagesDirectory.appendingPathComponent(copy))
+            imageName = copy
+        } else if pins.contains(where: { $0.text == entry.text }) { return }
+        let pin = ClipboardEntry(kind: entry.kind, text: entry.text, imageFileName: imageName, timestamp: entry.timestamp)
+        do {
+            try savePins([pin] + pins)
+        } catch {
+            cleanupImageFile(for: pin)
+            throw error
+        }
+    }
+
+    func copyToClipboard(_ entry: ClipboardEntry, to pasteboard: NSPasteboard = .general) {
         pasteboard.clearContents()
 
         switch entry.kind {
@@ -184,7 +320,8 @@ class ClipboardStore {
             }
         }
 
-        lastChangeCount = pasteboard.changeCount
+        if pasteboard.name == .general { lastChangeCount = pasteboard.changeCount }
+        guard !isPinned(entry.id) else { return }
 
         // Re-add as newest entry if this isn't already the most recent,
         // so iCloud sync picks it up as the latest across devices.
@@ -208,13 +345,14 @@ class ClipboardStore {
     }
 
     func clearAll() {
+        cancelCaptures()
         // Remove from the array first – cleanupImageFile skips files that a
         // surviving entry still references
         let removed = entries
         entries.removeAll()
         for entry in removed {
             if entry.kind == .text {
-                CloudSyncEngine.shared.recordDeleted(entry.id)
+                cloud?.recordDeleted(entry.id)
             }
             cleanupImageFile(for: entry)
         }
@@ -223,17 +361,28 @@ class ClipboardStore {
     }
 
     func deleteEntry(id: UUID) {
+        guard !isPinned(id) else { return }
         if let index = entries.firstIndex(where: { $0.id == id }) {
             let entry = entries.remove(at: index)
             cleanupImageFile(for: entry)
         }
-        CloudSyncEngine.shared.recordDeleted(id)
+        cloud?.recordDeleted(id)
         scheduleSave()
         NotificationCenter.default.post(name: Self.didChangeNotification, object: nil)
     }
 
-    func search(query: String, imagesOnly: Bool = false) -> [ClipboardEntry] {
-        let sourceEntries = imagesOnly ? entries.filter { $0.kind == .image } : entries
+    func search(query: String, imagesOnly: Bool = false, pinnedOnly: Bool = false) -> [ClipboardEntry] {
+        var sourceEntries = pins
+        if !pinnedOnly {
+            let texts = Set(pins.compactMap(\.text))
+            let images = Set(pins.compactMap(\.imageFileName))
+            sourceEntries += entries.filter { item in
+                if let text = item.text { return texts.isEmpty || !texts.contains(text) }
+                if let name = item.imageFileName { return !images.contains("pin-" + name) }
+                return true
+            }
+        }
+        if imagesOnly { sourceEntries.removeAll { $0.kind != .image } }
         guard !query.isEmpty else { return sourceEntries }
         return sourceEntries.filter { entry in
             switch entry.kind {
@@ -273,7 +422,7 @@ class ClipboardStore {
         for entry in expired {
             cleanupImageFile(for: entry)
             if entry.kind == .text {
-                CloudSyncEngine.shared.recordDeleted(entry.id)
+                cloud?.recordDeleted(entry.id)
             }
         }
         saveEntries()
@@ -338,51 +487,28 @@ class ClipboardStore {
         let timestamp: Date
     }
 
-    @discardableResult
-    private func importKVSClipboard(from kvs: NSUbiquitousKeyValueStore) -> Bool {
-        guard let data = kvs.data(forKey: "clipboard"),
-              let kvsEntries = try? JSONDecoder().decode([LegacyCloudClipboardEntry].self, from: data),
-              !kvsEntries.isEmpty else { return false }
-
-        let existingIDs = Set(entries.map { $0.id })
-        let existingTexts = Set(entries.compactMap { $0.text })
-        var imported = 0
-
-        for kvsEntry in kvsEntries {
-            guard !existingIDs.contains(kvsEntry.id) else { continue }
-            // Dedup by text content – Universal Clipboard can create duplicates
-            // with different UUIDs for the same text
-            guard !existingTexts.contains(kvsEntry.text) else { continue }
-
-            let entry = ClipboardEntry(
-                id: kvsEntry.id,
-                kind: .text,
-                text: kvsEntry.text,
-                timestamp: kvsEntry.timestamp
-            )
-            // Maintain newest-first sort order
-            let insertIndex = entries.firstIndex(where: { $0.timestamp < entry.timestamp }) ?? entries.endIndex
-            entries.insert(entry, at: insertIndex)
-            imported += 1
+    func importKVSClipboard(_ data: Data) throws {
+        let legacy = try JSONDecoder().decode([LegacyCloudClipboardEntry].self, from: data)
+        guard !legacy.isEmpty else { return }
+        var ids = Set(entries.map(\.id))
+        var texts = Set(entries.compactMap(\.text))
+        var merged = entries
+        for item in legacy {
+            // Universal Clipboard can create identical text under different IDs.
+            guard ids.insert(item.id).inserted, texts.insert(item.text).inserted else { continue }
+            merged.append(ClipboardEntry(id: item.id, text: item.text, timestamp: item.timestamp))
         }
-
-        while entries.count > maxEntries {
-            let evicted = entries.removeLast()
-            cleanupImageFile(for: evicted)
+        merged.sort { $0.timestamp > $1.timestamp }
+        let retained = Array(merged.prefix(maxEntries))
+        try historyFile.write(retained)
+        let existing = Set(entries.map(\.id))
+        entries = retained
+        for entry in retained where !existing.contains(entry.id) { cloud?.recordChanged(entry.id) }
+        for entry in merged.dropFirst(maxEntries) {
+            if entry.kind == .text && existing.contains(entry.id) { cloud?.recordDeleted(entry.id) }
+            cleanupImageFile(for: entry)
         }
-
-        if imported > 0 {
-            saveEntries()
-            NotificationCenter.default.post(name: Self.didChangeNotification, object: nil)
-        }
-
-        // Remove KVS keys to prevent re-import
-        kvs.removeObject(forKey: "clipboard")
-        kvs.removeObject(forKey: "deletedClipboardIDs")
-        kvs.synchronize()
-        UserDefaults.standard.set(true, forKey: "kvsClipboardMigrated")
-        NSLog("[KVS Migration] Imported %d clipboard entries from iCloud KVS", imported)
-        return true
+        NotificationCenter.default.post(name: Self.didChangeNotification, object: nil)
     }
 
     // MARK: - Legacy data migration (non-sandboxed → sandboxed path)
@@ -398,69 +524,55 @@ class ClipboardStore {
     // synced via KVS due to the 1MB size limit).
 
     private static func migrateLegacyData(to sandboxedURL: URL, imagesDir: URL) {
-        let fm = FileManager.default
-
         guard let pw = getpwuid(getuid()), let home = pw.pointee.pw_dir else { return }
         let realHome = String(cString: home)
-        let oldDir = "\(realHome)/Library/Application Support/Itsypad"
-        let oldFile = "\(oldDir)/clipboard.json"
-        let oldImagesDir = "\(oldDir)/clipboard-images"
+        migrateLegacyData(from: URL(fileURLWithPath: "\(realHome)/Library/Application Support/Itsypad"),
+                          to: sandboxedURL, imagesDir: imagesDir)
+    }
 
-        NSLog("[Migration] clipboard: oldFile=%@ sandboxed=%@ exists=%d",
-              oldFile, sandboxedURL.path, fm.fileExists(atPath: oldFile))
+    static func migrateLegacyData(from legacyDirectory: URL, to sandboxedURL: URL, imagesDir: URL) {
+        let fm = FileManager.default
+        let oldFile = legacyDirectory.appendingPathComponent("clipboard.json")
+        let oldImages = legacyDirectory.appendingPathComponent("clipboard-images")
+        guard oldFile.resolvingSymlinksInPath() != sandboxedURL.resolvingSymlinksInPath(),
+              oldImages.resolvingSymlinksInPath() != imagesDir.resolvingSymlinksInPath(),
+              fm.fileExists(atPath: oldFile.path) || fm.fileExists(atPath: oldImages.path) else { return }
 
-        guard oldFile != sandboxedURL.path else { return }
-
-        let oldFileExists = fm.fileExists(atPath: oldFile)
-        let oldImagesDirExists = fm.fileExists(atPath: oldImagesDir)
-        guard oldFileExists || oldImagesDirExists else { return }
-
-        if oldFileExists {
-            let oldEntries: [ClipboardEntry]
-            if let data = try? Data(contentsOf: URL(fileURLWithPath: oldFile)),
-               let decoded = try? JSONDecoder().decode([ClipboardEntry].self, from: data) {
-                oldEntries = decoded
-            } else {
-                oldEntries = []
-            }
-
-            let existingEntries: [ClipboardEntry]
-            if let data = try? Data(contentsOf: sandboxedURL),
-               let decoded = try? JSONDecoder().decode([ClipboardEntry].self, from: data) {
-                existingEntries = decoded
-            } else {
-                existingEntries = []
-            }
-
-            if !oldEntries.isEmpty {
-                let existingIDs = Set(existingEntries.map { $0.id })
-                let newEntries = oldEntries.filter { !existingIDs.contains($0.id) }
-                let merged = (existingEntries + newEntries).sorted { $0.timestamp > $1.timestamp }
-
-                if let encoded = try? JSONEncoder().encode(merged) {
-                    try? encoded.write(to: sandboxedURL, options: .atomic)
-                }
-                NSLog("[Migration] Merged %d legacy clipboard entries", oldEntries.count)
-            }
-
-            try? fm.removeItem(atPath: oldFile)
-        }
-
-        if oldImagesDirExists {
-            let sandboxedImagesPath = imagesDir.path
-            try? fm.createDirectory(atPath: sandboxedImagesPath, withIntermediateDirectories: true)
-
-            if let files = try? fm.contentsOfDirectory(atPath: oldImagesDir) {
-                for file in files {
-                    let src = "\(oldImagesDir)/\(file)"
-                    let dst = "\(sandboxedImagesPath)/\(file)"
-                    if !fm.fileExists(atPath: dst) {
-                        try? fm.copyItem(atPath: src, toPath: dst)
+        do {
+            let legacy = try JSONFile<[ClipboardEntry]>(oldFile).readIfPresent()
+            let destination = JSONFile<[ClipboardEntry]>(sandboxedURL)
+            let current = try destination.readIfPresent() ?? []
+            var copied: [URL] = []
+            if fm.fileExists(atPath: oldImages.path) {
+                try fm.createDirectory(at: imagesDir, withIntermediateDirectories: true)
+                for source in try fm.contentsOfDirectory(at: oldImages, includingPropertiesForKeys: [.isRegularFileKey]) {
+                    guard try source.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else { continue }
+                    let target = imagesDir.appendingPathComponent(source.lastPathComponent)
+                    if fm.fileExists(atPath: target.path) {
+                        // A retry can find a file copied before a failed index write.
+                        guard fm.contentsEqual(atPath: source.path, andPath: target.path) else {
+                            throw CocoaError(.fileWriteFileExists)
+                        }
+                    } else {
+                        try fm.copyItem(at: source, to: target)
                     }
+                    copied.append(source)
                 }
             }
-            try? fm.removeItem(atPath: oldImagesDir)
-            NSLog("[Migration] Merged legacy clipboard-images")
+
+            // Commit the index before removing any originals. An interrupted
+            // migration can safely retry without duplicating entries.
+            if let legacy {
+                var ids = Set(current.map(\.id))
+                let additions = legacy.filter { ids.insert($0.id).inserted }
+                try destination.write((current + additions).sorted { $0.timestamp > $1.timestamp })
+                try fm.removeItem(at: oldFile)
+            }
+            for source in copied { try fm.removeItem(at: source) }
+            // Never recursively delete an unexpected or newly added file.
+            _ = rmdir(oldImages.path)
+        } catch {
+            NSLog("[Migration] Failed to migrate clipboard history: \(error)")
         }
     }
 
@@ -477,20 +589,9 @@ class ClipboardStore {
 
     func saveEntries() {
         do {
-            let data = try JSONEncoder().encode(entries)
-            try data.write(to: storageURL, options: .atomic)
+            try historyFile.write(entries)
         } catch {
             NSLog("Failed to save clipboard history: \(error)")
         }
-    }
-
-    private func restoreEntries() {
-        guard let data = try? Data(contentsOf: storageURL) else { return }
-        guard let restored = try? JSONDecoder().decode([ClipboardEntry].self, from: data) else {
-            // Keep a copy of the undecodable file before the next save overwrites it
-            try? data.write(to: storageURL.appendingPathExtension("bak"), options: .atomic)
-            return
-        }
-        entries = restored
     }
 }

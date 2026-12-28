@@ -13,7 +13,7 @@ private final class SubtleRowView: NSTableRowView {
     }
 
     override func drawSelection(in dirtyRect: NSRect) {
-        NSColor.white.withAlphaComponent(0.08).setFill()
+        NSColor.controlAccentColor.withAlphaComponent(0.2).setFill()
         bounds.fill()
     }
 }
@@ -21,11 +21,19 @@ private final class SubtleRowView: NSTableRowView {
 final class FileBrowserOutlineView: NSViewController, NSOutlineViewDataSource, NSOutlineViewDelegate, NSMenuDelegate {
     private let outlineView = ArrowCursorOutlineView()
     private let scrollView = NSScrollView()
-    private let store = FileTreeStore.shared
+    private let store: FileTreeStore
     private var expandedURLs: Set<URL> = []
 
     var onFileSelected: ((URL) -> Void)?
     private var currentTheme = EditorTheme.current(for: SettingsStore.shared.appearanceOverride)
+
+    init(store: FileTreeStore) {
+        self.store = store
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
 
     override func loadView() {
         view = scrollView
@@ -33,15 +41,18 @@ final class FileBrowserOutlineView: NSViewController, NSOutlineViewDataSource, N
         outlineView.headerView = nil
         outlineView.rowHeight = 22
         outlineView.indentationPerLevel = 14
-        outlineView.autoresizesOutlineColumn = true
+        outlineView.autoresizesOutlineColumn = false
+        outlineView.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
         outlineView.floatsGroupRows = false
         outlineView.dataSource = self
         outlineView.delegate = self
         outlineView.target = self
         outlineView.doubleAction = #selector(rowDoubleClicked)
         outlineView.style = .sourceList
+        outlineView.backgroundColor = .clear
 
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("name"))
+        column.resizingMask = .autoresizingMask
         column.isEditable = false
         outlineView.addTableColumn(column)
         outlineView.outlineTableColumn = column
@@ -55,22 +66,34 @@ final class FileBrowserOutlineView: NSViewController, NSOutlineViewDataSource, N
         let menu = NSMenu()
         menu.delegate = self
         outlineView.menu = menu
-
-        store.onTreeChanged = { [weak self] in
-            self?.reloadData()
-        }
     }
 
     func applyTheme(_ theme: EditorTheme) {
         currentTheme = theme
         outlineView.appearance = NSAppearance(named: theme.isDark ? .darkAqua : .aqua)
-        outlineView.reloadData()
+        reloadData()
     }
 
     func reloadData() {
+        let selected = outlineView.selectedRow >= 0 ? outlineView.item(atRow: outlineView.selectedRow) as? FileNode : nil
         let expanded = expandedURLs
+        expandedURLs.removeAll()
         outlineView.reloadData()
-        restoreExpansion(expanded)
+        // Expanding a folder inserts rows, including further nested folders.
+        // Resolve selection by URL, since refresh can also reorder the rows.
+        var index = 0
+        var selectedRow: Int?
+        while index < outlineView.numberOfRows {
+            if let node = outlineView.item(atRow: index) as? FileNode {
+                if expanded.contains(node.url), node.isDirectory {
+                    outlineView.expandItem(node)
+                    expandedURLs.insert(node.url)
+                }
+                if node.url == selected?.url { selectedRow = index }
+            }
+            index += 1
+        }
+        outlineView.selectRowIndexes(selectedRow.map { IndexSet(integer: $0) } ?? [], byExtendingSelection: false)
     }
 
     // MARK: - NSOutlineViewDataSource
@@ -145,6 +168,7 @@ final class FileBrowserOutlineView: NSViewController, NSOutlineViewDataSource, N
         }
 
         cell.textField?.stringValue = node.name
+        cell.toolTip = node.name
         cell.textField?.textColor = currentTheme.foreground
         cell.imageView?.image = icon(for: node)
         cell.imageView?.contentTintColor = currentTheme.foreground.withAlphaComponent(0.7)
@@ -157,7 +181,6 @@ final class FileBrowserOutlineView: NSViewController, NSOutlineViewDataSource, N
         // Pre-load children before expand so the data source is ready
         if node.children == nil || node.children?.isEmpty == true {
             node.children = store.loadChildren(of: node.url)
-            NSLog("[FileBrowser] Pre-loaded %d children for %@", node.children?.count ?? 0, node.name)
         }
         return true
     }
@@ -184,14 +207,12 @@ final class FileBrowserOutlineView: NSViewController, NSOutlineViewDataSource, N
             } else {
                 outlineView.expandItem(node)
             }
-        } else if Self.isTextFile(node.url) {
-            onFileSelected?(node.url)
         } else {
-            NSWorkspace.shared.open(node.url)
+            onFileSelected?(node.url)
         }
     }
 
-    private static func isTextFile(_ url: URL) -> Bool {
+    static func isTextFile(_ url: URL) -> Bool {
         // Files whose extension is one we support are always opened in Itsypad, regardless of
         // which app the system has registered for that extension (e.g. a third-party markdown
         // app claiming .md with a non-text UTI).
@@ -254,14 +275,5 @@ final class FileBrowserOutlineView: NSViewController, NSOutlineViewDataSource, N
         let icon = NSWorkspace.shared.icon(forFile: node.url.path)
         icon.size = NSSize(width: 16, height: 16)
         return icon
-    }
-
-    private func restoreExpansion(_ urls: Set<URL>) {
-        for i in 0..<outlineView.numberOfRows {
-            guard let node = outlineView.item(atRow: i) as? FileNode else { continue }
-            if urls.contains(node.url), !outlineView.isItemExpanded(node) {
-                outlineView.expandItem(node)
-            }
-        }
     }
 }

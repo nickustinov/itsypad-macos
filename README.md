@@ -35,10 +35,50 @@ A tiny, fast scratchpad and clipboard manager for Mac. [itsypad.app](https://its
 - **Find and replace** — built-in find bar with next/previous match and use selection for find
 - **Session persistence** — all tabs, content, and cursor positions are preserved across restarts
 - **Auto-save** — content is continuously saved to session, never lose your work
-- **Markdown preview** — side-by-side rendered preview for `.md` tabs (⇧⌘P), live-updates as you type, themed code blocks, local images
+- **Markdown** – switch between Source, Document and Split with the toolbar or View → Markdown
 - **Clickable links** — URLs in plain text and markdown tabs are highlighted and underlined; click to open in browser
 - **Always on top** — pin the window above all other apps (⇧⌘T)
 - **Syntax themes** — 9 curated themes (Atom One, Catppuccin, GitHub, Gruvbox, IntelliJ / Darcula, Itsypad, Stack Overflow, Tokyo Night, Visual Studio) with dark and light variants
+
+## Navigation and focus
+
+Press ⌘P or click the magnifying glass to see recent tabs. Start typing to search tab names, filenames and paths in the sidebar folder, and text in open tabs. Matching passages appear under their tab. In **All**, a first line identical to the tab name appears only once. Use ↑ and ↓ to choose a result, Return to open it and Escape to dismiss.
+
+Use the menu beside the search field to change the scope without retyping your query. In **All**, you can also type a prefix.
+
+| Example | What it finds |
+|---|---|
+| `holiday` | Tabs, files and matching text in open tabs |
+| `>holiday` | Only matching text in open tabs |
+| `#holiday` | Markdown headings in the current tab |
+| `:42` | Source line 42 in the current tab |
+
+Press ⇧⌘F to start in **Text**. In this scope, a leading `#`, `:` or `>` is part of the text you want to find. Press ⌘F to search just the current tab.
+
+Use ⇧⌘R to hide the toolbar, sidebar and tab strip. Focus mode centres the editor and rendered Markdown at the width you choose under Settings → Editor → Focus width. Click Exit focus mode or press ⇧⌘R again to restore the window.
+
+## Editing several places
+
+These Edit menu commands work in the text editor, including Markdown Source and the source side of Split.
+
+- **Edit matches** starts at the selected text or the word under the cursor. Include the next match or all matches, or tick individual lines. Type a replacement and review the highlighted changes. Apply makes a single undoable edit.
+- **Add prefix or suffix** applies to the selected lines or the current line. You can exclude individual lines before applying.
+- **Format JSON** indents the selection or the whole note using your tab and space settings. It preserves key order and number spelling.
+- **Append to note** adds the selected text to the end of another open scratch note. Undo in the destination note to remove it.
+
+## Markdown
+
+Markdown files open in Document by default. Scratch notes start in Source. Use the toolbar to change the view for a tab. Itsypad remembers the selection when you restore the session.
+
+- **Document** – click a heading, paragraph, list item or table cell to edit it in place. Text stays formatted while you type. Use the toolbar in the top right to style text, change headings, create lists and insert tables or code blocks. Press Return to continue writing, Tab to move between cells and Escape to finish editing. Click a task to toggle it or use Copy above a code block. The outline in the top left jumps between headings.
+- **Source** – edit the entire Markdown file, including frontmatter. Find and replace opens the source editor.
+- **Split** – edit the source with a live preview beside it. Click a paragraph in the preview to jump to the corresponding source. Press ⇧⌘P to switch to Split and back.
+
+Right-click text in Document to open Formatting or choose Show source to jump to the corresponding block. Right-click a table cell or open the table menu in the toolbar to insert or delete rows and columns or delete the table. Tab moves across cells and Return moves down. Hold Shift to go backwards. Moving past the last row adds another one.
+
+Settings → Editor → Markdown controls how files open and whether single line breaks are visible. Reading width defaults to Full width. Choose 520 pt, 680 pt or 840 pt for a centred column.
+
+Drop an image file into a saved Markdown note to insert a relative link. Document places it after the block you drop onto. Source places it at the drop point. Images in the note’s folder or its subfolders stay in place. For other images, choose the note’s folder to copy them there. Itsypad keeps both files if a name is taken. Undo removes the link and leaves the image on disk. Open the containing folder in the sidebar if macOS needs permission to display the image.
 
 ## Lists and checklists
 
@@ -73,6 +113,8 @@ Move lines up or down with **⌥⌘↑** / **⌥⌘↓**. Wrapped list lines ali
 | URLs `https://...` | 🔵 Blue underlined (`linkColor`) |
 
 ## Clipboard manager
+- **Pins** – hover over a clip and click the pin. Use the pin button next to Search to show only pinned text and images. Each pin is a separate local copy on this Mac. Clear history, automatic expiry, the history limit and synced deletions leave it in place. Click the filled pin and confirm to remove the saved copy. The original may still be in history.
+- **Capture limits** – in Settings → Clipboard, choose a size limit per new clip or exclude apps. The limit uses UTF-8 bytes for text and PNG size for images. When a copy has no source identifier, Itsypad checks the frontmost app at capture time. Switching apps quickly can affect that check.
 - **Text and images** — stores up to 1,000 clipboard entries
 - **Searchable** — filter history with highlighted search matches
 - **Click to copy** — click any entry to copy it back to clipboard (or paste directly — configurable in settings)
@@ -116,6 +158,9 @@ Or download the latest DMG from [GitHub releases](https://github.com/nickustinov
 | ⇧⌘S | Save as |
 | ⌃Tab | Next tab |
 | ⇧⌃Tab | Previous tab |
+| ⌘P | Search tabs, files and text, or jump to a heading or line |
+| ⇧⌘F | Search text across open tabs |
+| ⇧⌘R | Toggle Focus mode |
 | ⌘F | Find |
 | ⌥⌘F | Find and replace |
 | ⌘G | Find next |
@@ -227,8 +272,8 @@ Sources/
 │   ├── LineNumberGutterView.swift       # Line number gutter drawn alongside the text view
 │   ├── ListHelper.swift                 # List/checklist parsing, continuation, and toggling
 │   ├── MarkdownPreviewManager.swift     # Markdown preview lifecycle and toolbar integration
-│   ├── MarkdownPreviewView.swift        # WKWebView wrapper for rendered markdown preview
-│   ├── MarkdownRenderer.swift           # Markdown-to-HTML via marked.js + highlight.js in JSContext
+│   ├── MarkdownPreviewView.swift        # WebKit bridge, source edits and local images
+│   ├── MarkdownRenderer.swift           # Document template, themes and bundled scripts
 │   ├── SessionRestorer.swift            # Session restore logic for tabs and editor state
 │   ├── SyntaxHighlightCoordinator.swift # Syntax highlighting coordinator using HighlightJS
 │   └── SyntaxThemeRegistry.swift        # Curated syntax theme definitions with dark/light CSS mapping

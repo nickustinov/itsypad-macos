@@ -1,59 +1,74 @@
 {
-  "fill" : {
-    "linear-gradient" : [
-      "srgb:0.84706,0.92549,0.98431,1.00000",
-      "srgb:0.78039,0.88627,0.98824,1.00000"
+  "fill": {
+    "linear-gradient": [
+      "srgb:0.96471,1.00000,0.97647,1.00000",
+      "srgb:0.78824,0.93333,0.89412,1.00000"
     ]
   },
-  "groups" : [
+  "groups": [
     {
-      "layers" : [
+      "layers": [
         {
-          "fill-specializations" : [
+          "image-name": "Binding.svg",
+          "name": "Binding",
+          "glass": false,
+          "fill-specializations": [
             {
-              "appearance" : "dark",
-              "value" : {
-                "solid" : "srgb:0.86275,0.92549,1.00000,1.00000"
+              "value": {
+                "solid": "srgb:0.02745,0.31765,0.26275,1.00000"
               }
             },
             {
-              "appearance" : "tinted",
-              "value" : {
-                "solid" : "srgb:0.86275,0.92549,1.00000,1.00000"
+              "appearance": "dark",
+              "value": {
+                "solid": "srgb:0.79608,0.98824,0.88627,1.00000"
+              }
+            },
+            {
+              "appearance": "tinted",
+              "value": {
+                "solid": "srgb:1.00000,1.00000,1.00000,1.00000"
               }
             }
-          ],
-          "glass" : false,
-          "image-name" : "rings.svg",
-          "name" : "rings"
+          ]
         },
         {
-          "glass" : false,
-          "image-name" : "band.svg",
-          "name" : "band"
+          "image-name": "band.svg",
+          "name": "Band",
+          "glass": false
         },
         {
-          "glass" : false,
-          "image-name" : "holes.svg",
-          "name" : "holes"
+          "image-name": "Cover.svg",
+          "name": "Cover",
+          "glass": false
         },
         {
-          "glass" : false,
-          "image-name" : "notebook.svg",
-          "name" : "notebook"
+          "image-name": "Bookmark.svg",
+          "name": "Bookmark",
+          "glass": false
+        },
+        {
+          "image-name": "Pages.svg",
+          "name": "Pages",
+          "glass": false
+        },
+        {
+          "image-name": "Back.svg",
+          "name": "Back",
+          "glass": false
         }
       ],
-      "shadow" : {
-        "kind" : "layer-color",
-        "opacity" : 0.5
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.16
       },
-      "translucency" : {
-        "enabled" : false,
-        "value" : 0.5
+      "translucency": {
+        "enabled": false,
+        "value": 0.5
       }
     }
   ],
-  "supported-platforms" : {
-    "squares" : "shared"
+  "supported-platforms": {
+    "squares": "shared"
   }
 }

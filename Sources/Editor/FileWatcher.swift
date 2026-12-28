@@ -14,19 +14,14 @@ final class FileWatcher {
         let source = DispatchSource.makeFileSystemObjectSource(
             fileDescriptor: fd,
             eventMask: [.write, .delete, .rename, .revoke],
-            queue: .global(qos: .utility)
+            queue: .main
         )
 
         source.setEventHandler { [weak self] in
-            // Hop to main before touching debounceWork – the source fires on a
-            // utility queue while watch()/stop() mutate the dictionary on main
-            DispatchQueue.main.async {
-                guard let self else { return }
-                self.debounceWork[url]?.cancel()
-                let work = DispatchWorkItem { callback() }
-                self.debounceWork[url] = work
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2, execute: work)
-            }
+            // An atomic save replaces the file. Ignore any event queued on the
+            // old descriptor before we switched to the newly written one.
+            guard let self, self.fileDescriptors[url] == fd else { return }
+            self.scheduleChange(url: url, delay: 0.2, callback: callback)
         }
 
         source.setCancelHandler {
@@ -36,6 +31,23 @@ final class FileWatcher {
         fileDescriptors[url] = fd
         sources[url] = source
         source.resume()
+    }
+
+    private func scheduleChange(url: URL, delay: TimeInterval, callback: @escaping () -> Void) {
+        debounceWork[url]?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            // A replacement may take seconds to arrive. Back off while the
+            // path is absent, retaining a cancellable watch until tab close.
+            if !FileManager.default.fileExists(atPath: url.path) {
+                self.scheduleChange(url: url, delay: min(delay * 2, 15), callback: callback)
+            } else {
+                self.debounceWork.removeValue(forKey: url)
+                callback()
+            }
+        }
+        debounceWork[url] = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     func stop(url: URL) {

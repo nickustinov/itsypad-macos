@@ -51,10 +51,22 @@ final class ClipboardRecordingTests: XCTestCase {
         XCTAssertEqual(store.entries.map(\.text), ["hello"])
     }
 
-    func testRecordsImage() throws {
+    @MainActor
+    func testRecordsImage() async throws {
         try copyImage()
         store.record(pasteboard)
+        await store.pendingCapture?.value
         XCTAssertEqual(store.entries.map(\.kind), [.image])
+    }
+
+    @MainActor
+    func testStabilityConsecutiveImagesAreDeduplicated() async throws {
+        try copyImage()
+        store.record(pasteboard)
+        store.record(pasteboard)
+        await store.pendingCapture?.value
+        XCTAssertEqual(store.entries.count, 1)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: imagesDirectory.path).count, 1)
     }
 
     func testSkipsConcealedText() {
@@ -69,9 +81,11 @@ final class ClipboardRecordingTests: XCTestCase {
         XCTAssertEqual(store.entries, [])
     }
 
-    func testSkipsConcealedImageAndWritesNoFile() throws {
+    @MainActor
+    func testSkipsConcealedImageAndWritesNoFile() async throws {
         try copyImage(markedAs: concealed)
         store.record(pasteboard)
+        await store.pendingCapture?.value
         XCTAssertEqual(store.entries, [])
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: imagesDirectory.path), [])
     }
@@ -82,5 +96,54 @@ final class ClipboardRecordingTests: XCTestCase {
         copy("hello")
         store.record(pasteboard)
         XCTAssertEqual(store.entries.map(\.text), ["hello"])
+    }
+
+    @MainActor
+    func testStabilityExclusionAcrossQuickSwitch() {
+        let excluded = ["private.app"]
+        store.poll(pasteboard, frontmost: "private.app", excludedApps: excluded)
+        copy("skip")
+        store.poll(pasteboard, frontmost: "other.app", excludedApps: excluded)
+        store.poll(pasteboard, frontmost: "other.app", excludedApps: excluded)
+        XCTAssertTrue(store.entries.isEmpty)
+        copy("marked")
+        pasteboard.setString("private.app", forType: .init("org.nspasteboard.source"))
+        store.poll(pasteboard, frontmost: "other.app", excludedApps: excluded)
+        XCTAssertTrue(store.entries.isEmpty)
+        copy("allowed")
+        store.poll(pasteboard, frontmost: "other.app", excludedApps: excluded)
+        XCTAssertEqual(store.entries.map(\.text), ["allowed"])
+    }
+
+    @MainActor
+    func testStabilityTextAfterImageKeepsOrderAndClearCancelsCaptures() async throws {
+        try copyImage()
+        store.record(pasteboard)
+        copy("after")
+        store.record(pasteboard)
+        await store.pendingCapture?.value
+        XCTAssertEqual(store.entries.map(\.kind), [.text, .image])
+        XCTAssertEqual(store.entries.first?.text, "after")
+        try copyImage()
+        store.record(pasteboard)
+        let pending = store.pendingCapture
+        store.clearAll()
+        await pending?.value
+        XCTAssertTrue(store.entries.isEmpty)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: imagesDirectory.path), [])
+    }
+
+    @MainActor
+    func testStabilityCardThumbnailIsDownsampled() throws {
+        let image = NSImage(size: .init(width: 1600, height: 800), flipped: false) { rect in
+            NSColor.blue.setFill()
+            rect.fill()
+            return true
+        }
+        let file = imagesDirectory.appendingPathComponent("large.tiff")
+        try XCTUnwrap(image.tiffRepresentation).write(to: file)
+        let thumbnail = try XCTUnwrap(ClipboardCardView.thumbnail(at: file))
+        XCTAssertEqual(thumbnail.width, 640)
+        XCTAssertEqual(thumbnail.height, 320)
     }
 }

@@ -22,6 +22,39 @@ final class SettingsStoreTests: XCTestCase {
 
     // MARK: - Default values
 
+    func testMarkdownSettingsPersist() {
+        XCTAssertEqual(store.markdownDefault, .document)
+        XCTAssertEqual(store.markdownWidth, 0)
+        XCTAssertFalse(store.markdownBreaks)
+        store.markdownDefault = .source
+        store.markdownWidth = 680
+        store.markdownBreaks = true
+        let restored = SettingsStore(defaults: defaults)
+        XCTAssertEqual(restored.markdownDefault, .source)
+        XCTAssertEqual(restored.markdownWidth, 680)
+        XCTAssertTrue(restored.markdownBreaks)
+    }
+
+    func testFocusWidthIsIndependentAndFocusStartsOff() {
+        XCTAssertEqual(store.focusWidth, 680)
+        store.focusMode = true
+        store.focusWidth = 520
+        let restored = SettingsStore(defaults: defaults)
+        XCTAssertEqual(restored.focusWidth, 520)
+        XCTAssertEqual(restored.markdownWidth, 0)
+        XCTAssertFalse(restored.focusMode)
+    }
+
+    func testCaptureLimitsPersistOnlyWhenConfigured() {
+        XCTAssertTrue(store.clipboardExcludedApps.isEmpty)
+        XCTAssertEqual(store.clipboardMaxMB, 0)
+        store.clipboardExcludedApps = ["com.example.ignore"]
+        store.clipboardMaxMB = 5
+        let restored = SettingsStore(defaults: defaults)
+        XCTAssertEqual(restored.clipboardExcludedApps, ["com.example.ignore"])
+        XCTAssertEqual(restored.clipboardMaxMB, 5)
+    }
+
     func testDefaultShortcut() {
         XCTAssertEqual(store.shortcut, "⌥⌥⌥ L")
     }
@@ -44,6 +77,14 @@ final class SettingsStoreTests: XCTestCase {
 
     func testDefaultStartHiddenAtLogin() {
         XCTAssertTrue(store.startHiddenAtLogin)
+    }
+
+    func testHiddenLaunchAlwaysLeavesAWayBackToTheEditor() {
+        defaults.set(false, forKey: "showInDock")
+        defaults.set(false, forKey: "showInMenuBar")
+        let restored = SettingsStore(defaults: defaults)
+        XCTAssertFalse(restored.showInDock)
+        XCTAssertTrue(restored.showInMenuBar)
     }
 
     func testDefaultShowLineNumbers() {

@@ -12,17 +12,19 @@ struct BonsplitRootView: View {
                 if tab.id == coordinator.clipboardTabID {
                     ClipboardTabView(theme: clipboardTheme, isSelected: isSelected)
                 } else if let state = coordinator.editorState(for: tab.id) {
-                    if coordinator.isPreviewActive(for: tab.id),
-                       let html = coordinator.previewHTML(for: tab.id) {
-                        HSplitView {
-                            EditorContentView(editorState: state, isSelected: isSelected)
-                                .frame(minWidth: 200)
-                            MarkdownPreviewView(
-                                html: html,
-                                baseURL: coordinator.previewBaseURL(for: tab.id),
-                                theme: coordinator.cssTheme
-                            )
-                            .frame(minWidth: 200)
+                    if let page = coordinator.markdownPage(for: tab.id) {
+                        if isSelected {
+                            let document = MarkdownPreviewView(page: page, textView: state.textView, theme: coordinator.cssTheme) { offset in
+                                coordinator.showMarkdownSource(for: tab.id, at: offset)
+                            }.id(tab.id)
+                            if page.mode == .split {
+                                HSplitView {
+                                    EditorContentView(editorState: state, isSelected: true).frame(minWidth: 140)
+                                    document.frame(minWidth: 140)
+                                }
+                            } else {
+                                document
+                            }
                         }
                     } else {
                         EditorContentView(editorState: state, isSelected: isSelected)
@@ -31,11 +33,6 @@ struct BonsplitRootView: View {
                     Text(String(localized: "editor.tab_not_found", defaultValue: "Tab not found"))
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
-            }
-            .onChange(of: isSelected) { _, newValue in
-                if newValue {
-                    coordinator.postMarkdownState(for: tab.id)
                 }
             }
         } emptyPane: { paneId in

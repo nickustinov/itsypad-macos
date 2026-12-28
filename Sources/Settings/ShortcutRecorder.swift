@@ -53,7 +53,13 @@ struct ShortcutRecorderView: View {
                 .font(.footnote)
                 .foregroundStyle(.secondary)
         }
+        .onDisappear { isRecording = false }
+        .onChange(of: isEnabled) {
+            if !isEnabled { isRecording = false }
+        }
     }
+
+    @Environment(\.isEnabled) private var isEnabled
 }
 
 struct ShortcutRecorderHelper: NSViewRepresentable {
@@ -79,7 +85,15 @@ struct ShortcutRecorderHelper: NSViewRepresentable {
 }
 
 class ShortcutRecorderNSView: NSView {
-    var isRecording = false
+    static weak var activeRecorder: ShortcutRecorderNSView?
+    var isRecording = false {
+        didSet {
+            guard oldValue != isRecording else { return }
+            tripleTapDetector.interrupt()
+            if isRecording { Self.activeRecorder = self }
+            else if Self.activeRecorder === self { Self.activeRecorder = nil }
+        }
+    }
     var onShortcutRecorded: ((ShortcutKeys, String) -> Void)?
 
     private var monitor: Any?
@@ -89,7 +103,11 @@ class ShortcutRecorderNSView: NSView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        setupMonitor()
+        if let monitor {
+            NSEvent.removeMonitor(monitor)
+            self.monitor = nil
+        }
+        if window != nil { setupMonitor() }
     }
 
     private func modifierSymbol(_ mod: String) -> String {
@@ -101,15 +119,11 @@ class ShortcutRecorderNSView: NSView {
     }
 
     private func setupMonitor() {
-        monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { [weak self] event in
-            guard let self = self, self.isRecording else { return event }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged, .leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] event in
+            guard let self, self.isRecording, self.window?.isKeyWindow == true else { return event }
 
             if event.type == .flagsChanged {
-                let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-                let keyCode = event.keyCode
-                let modifier = ModifierKeyDetection.modifierName(for: keyCode, flags: flags)
-
-                if let mod = modifier, self.tripleTapDetector.registerPress(of: mod, at: event.timestamp) {
+                if let mod = self.tripleTapDetector.flagsChanged(key: event.keyCode, flags: event.modifierFlags, time: event.timestamp) {
                     let symbol = self.modifierSymbol(mod)
                     let side = mod.hasPrefix("left-") ? "L" : "R"
                     let keys = ShortcutKeys(modifiers: 0, keyCode: 0, isTripleTap: true, tapModifier: mod)
@@ -119,6 +133,7 @@ class ShortcutRecorderNSView: NSView {
                 return event
             }
 
+            self.tripleTapDetector.interrupt()
             if event.type == .keyDown {
                 let modifiers = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
                 guard !modifiers.isEmpty else { return event }

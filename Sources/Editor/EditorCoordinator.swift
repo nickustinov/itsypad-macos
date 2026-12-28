@@ -5,7 +5,7 @@ import Bonsplit
 @Observable
 final class EditorCoordinator: BonsplitDelegate, @unchecked Sendable {
     let controller: BonsplitController
-    private let tabStore = TabStore.shared
+    private let tabStore: TabStore
     private let fileWatcher = FileWatcher()
 
     private var tabIDMap: [UUID: TabID] = [:]
@@ -16,6 +16,7 @@ final class EditorCoordinator: BonsplitDelegate, @unchecked Sendable {
     private var isClosingConfirmedTab = false
 
     private var previousBonsplitTabID: TabID?
+    private var recentTabs: [UUID] = []
     private var isRestoringLayout = false
     private var settingsObserver: Any?
     private var fileDropObserver: Any?
@@ -23,10 +24,10 @@ final class EditorCoordinator: BonsplitDelegate, @unchecked Sendable {
     private var editorFocusObserver: Any?
 
     private let previewManager = MarkdownPreviewManager()
-    private var previewRevision = 0
 
     @MainActor
-    init() {
+    init(tabStore: TabStore = .shared) {
+        self.tabStore = tabStore
         var config = BonsplitConfiguration.default
         config.allowSplits = true
         config.allowTabReordering = false
@@ -58,8 +59,6 @@ final class EditorCoordinator: BonsplitDelegate, @unchecked Sendable {
                 }
 
                 self.previewManager.exitIfNotMarkdown(for: bonsplitID, language: language)
-
-                self.postMarkdownState(for: bonsplitID)
             }
         }
 
@@ -92,8 +91,9 @@ final class EditorCoordinator: BonsplitDelegate, @unchecked Sendable {
             queue: .main
         ) { [weak self] notification in
             MainActor.assumeIsolated {
-                guard let result = notification.userInfo?["result"] as? TabStore.CloudMergeResult else { return }
-                self?.handleCloudMerge(result)
+                guard let self, notification.object as? TabStore === self.tabStore,
+                      let result = notification.userInfo?["result"] as? TabStore.CloudMergeResult else { return }
+                self.handleCloudMerge(result)
             }
         }
 
@@ -148,6 +148,9 @@ final class EditorCoordinator: BonsplitDelegate, @unchecked Sendable {
         tabIDMap = result.tabIDMap
         reverseMap = result.reverseMap
         editorStates = result.editorStates
+        for tab in tabStore.tabs {
+            if let id = tabIDMap[tab.id] { restoreMarkdown(for: id, tab: tab) }
+        }
         refreshCSSTheme()
 
         // Create clipboard tab in the pane it was saved in (or last pane as fallback)
@@ -175,7 +178,7 @@ final class EditorCoordinator: BonsplitDelegate, @unchecked Sendable {
 
     @MainActor
     private func createEditorState(for tab: TabData) -> EditorState {
-        let state = EditorStateFactory.create(for: tab)
+        let state = EditorStateFactory.create(for: tab, cursorPosition: tabStore.cursorPosition(for: tab.id))
         wireUpTextChanges(textView: state.textView, tabID: tab.id)
         if let fileURL = tab.fileURL {
             startWatching(url: fileURL, tabID: tab.id)
@@ -185,6 +188,10 @@ final class EditorCoordinator: BonsplitDelegate, @unchecked Sendable {
 
     @MainActor
     private func wireUpTextChanges(textView: EditorTextView, tabID: UUID) {
+        textView.markdownFolder = { [weak self] in
+            guard let tab = self?.tabStore.tabs.first(where: { $0.id == tabID }), tab.language == "markdown" else { return nil }
+            return tab.fileURL?.deletingLastPathComponent()
+        }
         textView.onTextChange = { [weak self] text in
             guard let self else { return }
             guard let tabIndex = self.tabStore.tabs.firstIndex(where: { $0.id == tabID }) else { return }
@@ -201,12 +208,7 @@ final class EditorCoordinator: BonsplitDelegate, @unchecked Sendable {
                     self.controller.updateTab(bonsplitID, title: tab.name, isDirty: tab.isDirty)
                 }
                 self.highlighterForTab(bonsplitID)?.language = tab.language
-                self.previewManager.scheduleUpdate(
-                    for: bonsplitID,
-                    content: tab.content,
-                    fileURL: tab.fileURL,
-                    theme: self.cssTheme
-                ) { [weak self] in self?.previewRevision += 1 }
+                self.previewManager.scheduleUpdate(for: bonsplitID, content: tab.content, fileURL: tab.fileURL)
             }
         }
     }
@@ -232,70 +234,73 @@ final class EditorCoordinator: BonsplitDelegate, @unchecked Sendable {
 
     // MARK: - Markdown preview
 
-    static let markdownStateChanged = Notification.Name("EditorCoordinatorMarkdownStateChanged")
+    @MainActor
+    var markdownToolbarMode: MarkdownMode? {
+        guard let id = currentTab, id != clipboardTabID else { return nil }
+        if let page = previewManager.page(for: id) { return page.mode }
+        return highlighterForTab(id)?.language == "markdown" ? .source : nil
+    }
+
+    func markdownPage(for id: TabID) -> MarkdownPage? {
+        previewManager.page(for: id)
+    }
 
     @MainActor
-    var isCurrentTabMarkdown: Bool {
-        guard let focusedPaneId = controller.focusedPaneId,
-              let selectedTab = controller.selectedTab(inPane: focusedPaneId),
-              selectedTab.id != clipboardTabID else { return false }
-        return highlighterForTab(selectedTab.id)?.language == "markdown"
+    private var currentTab: TabID? {
+        guard let pane = controller.focusedPaneId else { return nil }
+        return controller.selectedTab(inPane: pane)?.id
     }
 
-    func isPreviewActive(for bonsplitTabID: TabID) -> Bool {
-        _ = previewRevision
-        return previewManager.isActive(for: bonsplitTabID)
+    @MainActor
+    var markdownMode: MarkdownMode {
+        markdownToolbarMode ?? .source
     }
 
-    func previewHTML(for bonsplitTabID: TabID) -> String? {
-        _ = previewRevision
-        return previewManager.html(for: bonsplitTabID)
-    }
-
-    func previewBaseURL(for bonsplitTabID: TabID) -> URL? {
-        _ = previewRevision
-        return previewManager.baseURL(for: bonsplitTabID)
+    @MainActor
+    private func restoreMarkdown(for id: TabID, tab: TabData) {
+        guard tab.language == "markdown" else {
+            previewManager.removeTab(id)
+            return
+        }
+        let mode = tab.markdownMode ?? (tab.fileURL == nil ? .source : SettingsStore.shared.markdownDefault)
+        previewManager.setMode(mode, for: id, content: tab.content, fileURL: tab.fileURL)
+        let fallback = mode == .split ? tab.cursorPosition : 0
+        previewManager.page(for: id)?.anchor = min(tab.markdownAnchor ?? fallback, tab.content.utf16.count)
     }
 
     @MainActor
     func togglePreview() {
-        guard let focusedPaneId = controller.focusedPaneId,
-              let selectedTab = controller.selectedTab(inPane: focusedPaneId),
-              selectedTab.id != clipboardTabID else {
-            NSLog("[Preview] togglePreview: no focused pane or clipboard tab")
-            return
-        }
-
-        guard let tabStoreID = reverseMap[selectedTab.id],
-              let tab = tabStore.tabs.first(where: { $0.id == tabStoreID }) else {
-            NSLog("[Preview] togglePreview: tab not found in store")
-            return
-        }
-
-        let lang = highlighterForTab(selectedTab.id)?.language
-        NSLog("[Preview] togglePreview: tab=%@, language=%@", tab.name, lang ?? "nil")
-
-        previewManager.toggle(
-            for: selectedTab.id,
-            language: lang,
-            content: tab.content,
-            fileURL: tab.fileURL,
-            theme: cssTheme
-        )
-        previewRevision += 1
-
-        postMarkdownState(for: selectedTab.id)
+        guard let id = currentTab else { return }
+        setMarkdownMode(previewManager.splitTarget(for: id))
     }
 
-    func postMarkdownState(for bonsplitTabID: TabID) {
-        let isMarkdown = bonsplitTabID != clipboardTabID
-            && highlighterForTab(bonsplitTabID)?.language == "markdown"
-        let isPreviewing = previewManager.isActive(for: bonsplitTabID)
-        NotificationCenter.default.post(
-            name: Self.markdownStateChanged,
-            object: nil,
-            userInfo: ["isMarkdown": isMarkdown, "isPreviewing": isPreviewing]
-        )
+    @MainActor
+    func showMarkdownSource(for id: TabID, at offset: Int) {
+        guard let view = editorStates[id]?.textView, previewManager.mode(for: id) == .document else { return }
+        handleEditorFocused(view)
+        guard currentTab == id else { return }
+        previewManager.page(for: id)?.anchor = offset
+        view.setSelectedRange(NSRange(location: offset, length: 0))
+        setMarkdownMode(.source)
+        DispatchQueue.main.async { [weak view] in
+            if let view { view.window?.makeFirstResponder(view) }
+        }
+    }
+
+    @MainActor
+    func setMarkdownMode(_ mode: MarkdownMode) {
+        guard let id = currentTab, let currentMode = markdownToolbarMode, currentMode != mode,
+              let storeID = reverseMap[id], let index = tabStore.tabs.firstIndex(where: { $0.id == storeID }),
+              let view = editorStates[id]?.textView else { return }
+        let tab = tabStore.tabs[index]
+        let anchor = currentMode == .document ? previewManager.page(for: id)?.anchor :
+            (view.pendingMarkdownAnchor ?? view.visibleSourceOffset)
+        view.pendingMarkdownAnchor = mode == .document ? nil : anchor
+        tabStore.tabs[index].markdownMode = mode
+        tabStore.tabs[index].markdownAnchor = mode == .source ? nil : anchor
+        tabStore.scheduleSave()
+        previewManager.setMode(mode, for: id, content: tab.content, fileURL: tab.fileURL)
+        previewManager.page(for: id)?.anchor = anchor ?? 0
     }
 
     // MARK: - Editor focus → pane focus
@@ -318,6 +323,53 @@ final class EditorCoordinator: BonsplitDelegate, @unchecked Sendable {
     }
 
     // MARK: - Public actions (menu/toolbar)
+
+    @MainActor
+    func navigationTabs() -> ([TabData], TabData?) {
+        let current = selectedTabStoreID()
+        let order = Dictionary(uniqueKeysWithValues: recentTabs.enumerated().map { ($1, $0) })
+        func rank(_ id: UUID) -> Int { id == current ? -1 : order[id] ?? .max }
+        let tabs = tabStore.tabs.sorted { rank($0.id) < rank($1.id) }
+        return (tabs, tabs.first { $0.id == current })
+    }
+
+    @MainActor
+    var appendTargets: [TabData] {
+        let (tabs, current) = navigationTabs()
+        return tabs.filter { $0.id != current?.id && $0.fileURL == nil }
+    }
+
+    @MainActor
+    func append(_ text: String, to id: UUID) {
+        guard appendTargets.contains(where: { $0.id == id }), let tab = tabIDMap[id],
+              let view = editorStates[tab]?.textView, !view.hasMarkedText() else { return }
+        let source = view.string
+        let separator = source.isEmpty || source.last?.isNewline == true ? "" : (source.contains("\r\n") ? "\r\n" : "\n")
+        let offset = source.utf16.count
+        guard MarkdownEdit(location: offset, removed: "", replacement: separator + text).apply(to: view) else { return }
+        controller.selectTab(tab)
+        view.scrollRangeToVisible(view.selectedRange())
+    }
+
+    @MainActor
+    func navigate(to target: GoToResult.Target) {
+        switch target {
+        case .file(let url): openBrowserFile(url)
+        case .tab(let id):
+            if let tab = tabIDMap[id] { controller.selectTab(tab) }
+        case .heading(let id, let offset):
+            if let tab = tabIDMap[id], let page = previewManager.page(for: tab), page.mode == .document {
+                page.anchor = offset
+                page.reveal?(offset)
+            } else {
+                revealMatch(tabStoreID: id, range: NSRange(location: offset, length: 0))
+            }
+        case .line(let id, let offset):
+            revealMatch(tabStoreID: id, range: NSRange(location: offset, length: 0))
+        case .match(let id, let range):
+            revealMatch(tabStoreID: id, range: range)
+        }
+    }
 
     @MainActor
     func newTab() {
@@ -352,20 +404,45 @@ final class EditorCoordinator: BonsplitDelegate, @unchecked Sendable {
     }
 
     @MainActor
-    func openFile(url: URL) {
+    func openBrowserFile(_ url: URL) {
+        if FileBrowserOutlineView.isTextFile(url) || tabStore.tabs.contains(where: { $0.fileURL == url }) {
+            openFile(url: url)
+        } else if !NSWorkspace.shared.open(url) {
+            let alert = NSAlert()
+            alert.messageText = String(localized: "alert.file_open.title", defaultValue: "Couldn’t open the file")
+            alert.informativeText = url.lastPathComponent
+            alert.runModal()
+        }
+    }
+
+    @MainActor
+    @discardableResult
+    func openFile(url: URL) -> Bool {
         // Check if already open
-        if let existing = tabStore.tabs.first(where: { $0.fileURL == url }) {
+        if let existing = tabStore.tabForFile(url) {
             if let bonsplitID = tabIDMap[existing.id] {
                 controller.selectTab(bonsplitID)
             }
             NSDocumentController.shared.noteNewRecentDocumentURL(url)
-            return
+            return true
         }
 
         let scoped = url.startAccessingSecurityScopedResource()
-        tabStore.openFile(url: url)
-        guard let newTab = tabStore.tabs.last else { return }
-        if scoped, newTab.fileURL == url {
+        let newTab: TabData
+        do {
+            newTab = try tabStore.openFile(url: url)
+        } catch {
+            if scoped { url.stopAccessingSecurityScopedResource() }
+            let alert = NSAlert()
+            alert.messageText = String(localized: "alert.file_open.title", defaultValue: "Couldn’t open the file")
+            let message = (error as? CocoaError)?.code == .fileReadInapplicableStringEncoding
+                ? String(localized: "alert.file_open.encoding", defaultValue: "This file isn’t UTF-8 text. Convert it to UTF-8 and try again.")
+                : error.localizedDescription
+            alert.informativeText = url.lastPathComponent + "\n\n" + message
+            alert.runModal()
+            return false
+        }
+        if scoped {
             // Register ownership so closeTab balances the scope – stopping an
             // unowned scope is a programmer error
             tabStore.adoptScopedAccess(id: newTab.id)
@@ -378,34 +455,33 @@ final class EditorCoordinator: BonsplitDelegate, @unchecked Sendable {
             tabIDMap[newTab.id] = bonsplitTabID
             reverseMap[bonsplitTabID] = newTab.id
             editorStates[bonsplitTabID] = createEditorState(for: newTab)
+            restoreMarkdown(for: bonsplitTabID, tab: newTab)
             controller.selectTab(bonsplitTabID)
-            postMarkdownState(for: bonsplitTabID)
         }
         NSDocumentController.shared.noteNewRecentDocumentURL(url)
+        return true
     }
 
     @MainActor
-    func saveFile() {
-        guard let selectedTabStoreID = selectedTabStoreID() else { return }
-        tabStore.saveFile(id: selectedTabStoreID)
-        if let bonsplitID = tabIDMap[selectedTabStoreID],
-           let tab = tabStore.tabs.first(where: { $0.id == selectedTabStoreID }) {
-            controller.updateTab(bonsplitID, title: tab.name, isDirty: tab.isDirty)
-        }
-    }
+    func saveFile() { saveCurrentFile(chooseLocation: false) }
 
     @MainActor
-    func saveFileAs() {
-        guard let selectedTabStoreID = selectedTabStoreID() else { return }
-        let hadFile = tabStore.tabs.first(where: { $0.id == selectedTabStoreID })?.fileURL != nil
-        tabStore.saveFileAs(id: selectedTabStoreID)
-        if let bonsplitID = tabIDMap[selectedTabStoreID],
-           let tab = tabStore.tabs.first(where: { $0.id == selectedTabStoreID }) {
-            controller.updateTab(bonsplitID, title: tab.name, isDirty: tab.isDirty)
-            if !hadFile, let fileURL = tab.fileURL {
-                startWatching(url: fileURL, tabID: selectedTabStoreID)
-            }
-        }
+    func saveFileAs() { saveCurrentFile(chooseLocation: true) }
+
+    @MainActor
+    private func saveCurrentFile(chooseLocation: Bool) {
+        guard let id = selectedTabStoreID(), let bonsplitID = tabIDMap[id] else { return }
+        let previous = tabStore.tabs.first(where: { $0.id == id })?.fileURL
+        let saved = chooseLocation ? tabStore.saveFileAs(id: id) : tabStore.saveFile(id: id)
+        guard saved, let tab = tabStore.tabs.first(where: { $0.id == id }), let url = tab.fileURL else { return }
+
+        // An atomic write changes the file descriptor even if the URL stays the same.
+        if let previous, previous != url { fileWatcher.stop(url: previous) }
+        startWatching(url: url, tabID: id)
+        highlighterForTab(bonsplitID)?.language = tab.language
+        previewManager.exitIfNotMarkdown(for: bonsplitID, language: tab.language)
+        previewManager.page(for: bonsplitID)?.update(source: tab.content, fileURL: url)
+        controller.updateTab(bonsplitID, title: tab.name, isDirty: tab.isDirty)
     }
 
     @MainActor
@@ -467,8 +543,14 @@ final class EditorCoordinator: BonsplitDelegate, @unchecked Sendable {
         guard let bonsplitID = tabIDMap[tabStoreID] else { return }
         controller.selectTab(bonsplitID)
         guard let state = editorStates[bonsplitID] else { return }
+        if markdownMode == .document {
+            setMarkdownMode(.source)
+            DispatchQueue.main.async { [weak self] in self?.revealMatch(tabStoreID: tabStoreID, range: range) }
+            return
+        }
 
         let textView = state.textView
+        textView.pendingMarkdownAnchor = nil
         let length = (textView.string as NSString).length
         let location = min(range.location, length)
         let clamped = NSRange(location: location, length: min(range.length, length - location))
@@ -504,7 +586,7 @@ final class EditorCoordinator: BonsplitDelegate, @unchecked Sendable {
     ) {
         MainActor.assumeIsolated {
             // Save cursor for previously selected tab and resign its first responder
-            if let prevID = previousBonsplitTabID,
+            if let prevID = previousBonsplitTabID, prevID != tab.id,
                let prevState = editorStates[prevID] {
                 if let tabStoreID = reverseMap[prevID] {
                     tabStore.updateCursorPosition(id: tabStoreID, position: prevState.textView.selectedRange().location)
@@ -517,14 +599,13 @@ final class EditorCoordinator: BonsplitDelegate, @unchecked Sendable {
             // Update TabStore selection
             if let tabStoreID = reverseMap[tab.id] {
                 tabStore.selectedTabID = tabStoreID
+                recentTabs.removeAll { $0 == tabStoreID }
+                recentTabs.insert(tabStoreID, at: 0)
             }
 
             if tab.id == clipboardTabID {
                 NotificationCenter.default.post(name: ClipboardStore.clipboardTabSelectedNotification, object: nil)
             }
-
-            // Markdown toolbar state is handled by BonsplitRootView.onChange(of: isSelected)
-            // since this delegate only fires for programmatic selectTab() calls, not user clicks.
 
             // First responder is handled by EditorContentView.updateNSView
             // when isSelected changes, ensuring correct SwiftUI timing
@@ -541,6 +622,7 @@ final class EditorCoordinator: BonsplitDelegate, @unchecked Sendable {
             fileWatcher.stop(url: fileURL)
         }
         editorStates.removeValue(forKey: tabId)
+        recentTabs.removeAll { $0 == tabStoreID }
         previewManager.removeTab(tabId)
         tabIDMap.removeValue(forKey: tabStoreID)
         reverseMap.removeValue(forKey: tabId)
@@ -638,7 +720,6 @@ final class EditorCoordinator: BonsplitDelegate, @unchecked Sendable {
                         EditorStateFactory.applySpellChecking(textView: state.textView, language: "plain")
                     }
                     self.previewManager.exitIfNotMarkdown(for: bonsplitID, language: "plain")
-                    self.postMarkdownState(for: bonsplitID)
                 }
             }
         })
@@ -740,6 +821,12 @@ final class EditorCoordinator: BonsplitDelegate, @unchecked Sendable {
     @MainActor
     func saveActiveTabCursor() {
         saveCursorForSelectedTab()
+        // The reading position can be many pages from the last insertion point.
+        for index in tabStore.tabs.indices {
+            if let id = tabIDMap[tabStore.tabs[index].id], let page = previewManager.page(for: id) {
+                tabStore.tabs[index].markdownAnchor = page.anchor
+            }
+        }
         tabStore.currentLayout = LayoutSerializer.captureLayout(controller: controller, tabIDMap: tabIDMap, clipboardTabID: clipboardTabID)
     }
 
@@ -812,12 +899,22 @@ final class EditorCoordinator: BonsplitDelegate, @unchecked Sendable {
               let bonsplitID = tabIDMap[tabID],
               let state = editorStates[bonsplitID] else { return }
 
-        guard let newContent = try? String(contentsOf: fileURL, encoding: .utf8) else { return }
+        // An atomic replacement invalidates the descriptor even if the new
+        // file isn't readable as text yet. Keep watching for the next save.
+        defer {
+            if tabStore.tabs.contains(where: { $0.id == tabID && $0.fileURL == fileURL }) {
+                startWatching(url: fileURL, tabID: tabID)
+            }
+        }
+        guard let newContent = try? TabStore.readText(fileURL) else { return }
 
         // Skip if content matches (e.g. user just saved from itsypad)
-        if tabStore.tabs[index].content == newContent { return }
+        if tabStore.tabs[index].content.utf8.elementsEqual(newContent.utf8) { return }
 
         if tabStore.tabs[index].isDirty {
+            // The modal loop can deliver additional writes. Reload reads the
+            // most recent bytes and the deferred watch covers future changes.
+            fileWatcher.stop(url: fileURL)
             let alert = NSAlert()
             alert.messageText = String(localized: "alert.file_changed.title", defaultValue: "\"\(tabStore.tabs[index].name)\" has been modified externally.")
             alert.informativeText = String(localized: "alert.file_changed.message", defaultValue: "Do you want to reload it from disk or keep your changes?")
@@ -825,17 +922,18 @@ final class EditorCoordinator: BonsplitDelegate, @unchecked Sendable {
             alert.addButton(withTitle: String(localized: "alert.file_changed.keep", defaultValue: "Keep my changes"))
             alert.alertStyle = .informational
 
-            let response = alert.runModal()
-            guard response == .alertFirstButtonReturn else { return }
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
         }
 
         let cursorPos = state.textView.selectedRange().location
-        _ = tabStore.reloadFromDisk(id: tabID)
         // Re-resolve: the modal run loop above still delivers main-queue work
         // (e.g. cloud merges) that can reorder tabs, so `index` may be stale
-        guard let tab = tabStore.tabs.first(where: { $0.id == tabID }) else { return }
+        guard tabStore.tabs.contains(where: { $0.id == tabID && $0.fileURL == fileURL }),
+              tabStore.reloadFromDisk(id: tabID),
+              let tab = tabStore.tabs.first(where: { $0.id == tabID }) else { return }
 
         state.textView.string = tab.content
+        previewManager.page(for: bonsplitID)?.update(source: tab.content, fileURL: tab.fileURL)
         // The old undo stack references ranges in the replaced text – replaying
         // them against the new content corrupts it or raises range exceptions
         state.textView.undoManager?.removeAllActions()
@@ -843,15 +941,13 @@ final class EditorCoordinator: BonsplitDelegate, @unchecked Sendable {
         state.textView.setSelectedRange(NSRange(location: clampedPos, length: 0))
         state.highlightCoordinator.scheduleHighlightIfNeeded()
         controller.updateTab(bonsplitID, title: tab.name, isDirty: tab.isDirty)
-
-        // Re-watch since delete/rename events invalidate the source
-        startWatching(url: fileURL, tabID: tabID)
     }
 
     // MARK: - iCloud sync
 
     @MainActor
     private func handleCloudMerge(_ result: TabStore.CloudMergeResult) {
+        let previousTab = currentTab
         // Create Bonsplit tabs for new cloud tabs
         for tabID in result.newTabIDs {
             guard let tab = tabStore.tabs.first(where: { $0.id == tabID }),
@@ -859,11 +955,22 @@ final class EditorCoordinator: BonsplitDelegate, @unchecked Sendable {
             if let bonsplitTabID = controller.createTab(
                 title: tab.name,
                 icon: nil,
-                isDirty: tab.isDirty
+                isDirty: tab.isDirty,
+                isPinned: tab.isPinned
             ) {
                 tabIDMap[tab.id] = bonsplitTabID
                 reverseMap[bonsplitTabID] = tab.id
                 editorStates[bonsplitTabID] = createEditorState(for: tab)
+                restoreMarkdown(for: bonsplitTabID, tab: tab)
+            }
+        }
+        // Creating a Bonsplit tab selects it. Keep typing in the existing editor
+        // when a new scratch note arrives in the background.
+        if !result.newTabIDs.isEmpty, let previousTab {
+            if result.removedTabIDs.contains(where: { tabIDMap[$0] == previousTab }) {
+                if let selected = tabStore.selectedTabID, let tab = tabIDMap[selected] { controller.selectTab(tab) }
+            } else {
+                controller.selectTab(previousTab)
             }
         }
 
@@ -873,24 +980,35 @@ final class EditorCoordinator: BonsplitDelegate, @unchecked Sendable {
                   let bonsplitID = tabIDMap[tabID],
                   let state = editorStates[bonsplitID] else { continue }
 
-            let cursorPos = state.textView.selectedRange().location
-            state.textView.string = tab.content
-            state.textView.undoManager?.removeAllActions()
-            let clampedPos = min(cursorPos, (tab.content as NSString).length)
-            state.textView.setSelectedRange(NSRange(location: clampedPos, length: 0))
-            state.highlightCoordinator.language = tab.language
-            state.highlightCoordinator.scheduleHighlightIfNeeded()
-            state.gutterView.needsDisplay = true
+            let contentChanged = !state.textView.string.utf8.elementsEqual(tab.content.utf8)
+            if contentChanged {
+                let cursorPos = state.textView.selectedRange().location
+                state.textView.string = tab.content
+                state.textView.undoManager?.removeAllActions()
+                let clampedPos = min(cursorPos, tab.content.utf16.count)
+                state.textView.setSelectedRange(NSRange(location: clampedPos, length: 0))
+            }
+            if contentChanged || state.highlightCoordinator.language != tab.language {
+                state.highlightCoordinator.language = tab.language
+                if tab.language == "markdown", let page = previewManager.page(for: bonsplitID) {
+                    page.anchor = min(page.anchor, tab.content.utf16.count)
+                    page.update(source: tab.content, fileURL: tab.fileURL)
+                } else {
+                    restoreMarkdown(for: bonsplitID, tab: tab)
+                }
+                state.highlightCoordinator.scheduleHighlightIfNeeded()
+                state.gutterView.needsDisplay = true
+            }
             controller.updateTab(bonsplitID, title: tab.name, isDirty: tab.isDirty)
         }
 
         // Close tabs removed from cloud
         for tabID in result.removedTabIDs {
             guard let bonsplitID = tabIDMap[tabID] else { continue }
-            editorStates.removeValue(forKey: bonsplitID)
-            tabIDMap.removeValue(forKey: tabID)
-            reverseMap.removeValue(forKey: bonsplitID)
+            // Let didCloseTab clean up the editor and any pending Markdown updates.
             _ = controller.closeTab(bonsplitID)
+            // Bonsplit chooses a neighbor within the pane without calling didSelectTab.
+            if bonsplitID == previousTab, let currentTab { controller.selectTab(currentTab) }
         }
     }
 
@@ -920,14 +1038,6 @@ final class EditorCoordinator: BonsplitDelegate, @unchecked Sendable {
 
         refreshCSSTheme()
         applyBonsplitTheme()
-
-        // Re-render any active markdown previews with the new theme
-        let previewTabs: [(id: TabID, content: String, fileURL: URL?)] = controller.allTabIds.compactMap { bonsplitID in
-            guard let tabStoreID = reverseMap[bonsplitID],
-                  let tab = tabStore.tabs.first(where: { $0.id == tabStoreID }) else { return nil }
-            return (id: bonsplitID, content: tab.content, fileURL: tab.fileURL)
-        }
-        previewManager.renderAll(tabs: previewTabs, theme: cssTheme) { [weak self] in self?.previewRevision += 1 }
     }
 
     @MainActor

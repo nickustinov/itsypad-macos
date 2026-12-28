@@ -1,166 +1,107 @@
+import Combine
 import SwiftUI
-
-enum SettingsTab: String, CaseIterable, Identifiable {
-    case general
-    case editor
-    case appearance
-    case clipboard
-
-    var id: String { rawValue }
-
-    var label: String {
-        switch self {
-        case .general: return String(localized: "settings.tab.general", defaultValue: "General")
-        case .editor: return String(localized: "settings.tab.editor", defaultValue: "Editor")
-        case .appearance: return String(localized: "settings.tab.appearance", defaultValue: "Appearance")
-        case .clipboard: return String(localized: "settings.tab.clipboard", defaultValue: "Clipboard")
-        }
-    }
-
-    var icon: String {
-        switch self {
-        case .general: return "gearshape"
-        case .editor: return "square.and.pencil"
-        case .appearance: return "paintbrush"
-        case .clipboard: return "paperclip"
-        }
-    }
-}
+import UniformTypeIdentifiers
 
 struct SettingsView: View {
-    @ObservedObject private var store = SettingsStore.shared
-    @State private var selectedTab: SettingsTab = .general
+    let section: SettingsSection
 
     var body: some View {
-        HStack(spacing: 0) {
-            VStack(spacing: 2) {
-                ForEach(SettingsTab.allCases) { tab in
-                    Button {
-                        selectedTab = tab
-                    } label: {
-                        Label(tab.label, systemImage: tab.icon)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.vertical, 6)
-                            .padding(.horizontal, 8)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .background(
-                        RoundedRectangle(cornerRadius: 6)
-                            .fill(selectedTab == tab ? Color.accentColor.opacity(0.2) : Color.clear)
-                    )
-                }
-                Spacer()
+        Group {
+            switch section {
+            case .general: GeneralSettingsView(store: .shared)
+            case .appearance: AppearanceSettingsView(store: .shared)
+            case .editor: EditorSettingsView(store: .shared)
+            case .clipboard: ClipboardSettingsView(store: .shared)
+            case .about: AboutSettingsView()
             }
-            .padding(10)
-            .frame(width: 170)
-            .background(.ultraThinMaterial)
-
-            Divider()
-
-            Group {
-                switch selectedTab {
-                case .general:
-                    GeneralSettingsView(store: store)
-                case .editor:
-                    EditorSettingsView(store: store)
-                case .appearance:
-                    AppearanceSettingsView(store: store)
-                case .clipboard:
-                    ClipboardSettingsView(store: store)
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(width: 600, height: 400)
-        .onAppear {
-            store.syncLaunchAtLoginStatus()
-        }
+        .formStyle(.grouped)
+        .id(section)
     }
 }
 
-struct GeneralSettingsView: View {
+/// Keep each explanation attached to its control, including in longer translations.
+private struct SettingsSwitch: View {
+    let title: String
+    let detail: String?
+    @Binding var isOn: Bool
+
+    init(_ title: String, detail: String? = nil, isOn: Binding<Bool>) {
+        self.title = title
+        self.detail = detail
+        self._isOn = isOn
+    }
+
+    var body: some View {
+        Toggle(isOn: $isOn) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                if let detail {
+                    Text(detail)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+        .toggleStyle(.switch)
+    }
+}
+
+private struct GeneralSettingsView: View {
     @ObservedObject var store: SettingsStore
     @ObservedObject private var tabStore = TabStore.shared
-    #if !APPSTORE && canImport(Sparkle)
-    @ObservedObject private var updates = UpdateChecker.shared
-    #endif
     @State private var now = Date()
     private let timer = Timer.publish(every: 30, on: .main, in: .common).autoconnect()
 
     var body: some View {
         Form {
             Section {
-                Toggle(String(localized: "settings.general.open_at_login", defaultValue: "Open at login"), isOn: $store.launchAtLogin)
-                VStack(alignment: .leading, spacing: 4) {
-                    Toggle(String(localized: "settings.general.start_hidden_at_login", defaultValue: "Start hidden at login"), isOn: $store.startHiddenAtLogin)
-                    Text(String(localized: "settings.general.start_hidden_at_login_description", defaultValue: "Keeps the window hidden when Itsypad launches after login or restart."))
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
+                SettingsSwitch(
+                    String(localized: "settings.general.open_at_login", defaultValue: "Open at login"),
+                    isOn: Binding(get: { store.launchAtLogin }, set: store.setLaunchAtLogin)
+                )
+                SettingsSwitch(
+                    String(localized: "settings.general.start_hidden_at_login", defaultValue: "Start hidden at login"),
+                    detail: String(localized: "settings.general.start_hidden_at_login_description", defaultValue: "Keeps the window hidden when Itsypad launches after login or restart."),
+                    isOn: $store.startHiddenAtLogin
+                )
+                SettingsSwitch(
+                    String(localized: "settings.general.new_tab_on_launch", defaultValue: "New tab on launch"),
+                    detail: String(localized: "settings.general.new_tab_on_launch_description", defaultValue: "Creates an empty tab on launch if none exists."),
+                    isOn: $store.newTabOnLaunch
+                )
+            }
+
+            Section {
+                SettingsSwitch(String(localized: "settings.general.show_in_dock", defaultValue: "Show in Dock"), isOn: $store.showInDock)
+                    .disabled(!store.showInMenuBar)
+                SettingsSwitch(String(localized: "settings.general.show_in_menu_bar", defaultValue: "Show in menu bar"), isOn: $store.showInMenuBar)
+                    .disabled(!store.showInDock)
+            }
+
+            Section {
                 ShortcutRecorderView(
                     label: String(localized: "settings.general.show_itsypad", defaultValue: "Show Itsypad"),
                     shortcut: $store.shortcut,
-                    shortcutKeys: Binding(
-                        get: { store.shortcutKeys },
-                        set: { store.shortcutKeys = $0 }
-                    )
+                    shortcutKeys: $store.shortcutKeys
                 )
-                Toggle(String(localized: "settings.general.show_in_dock", defaultValue: "Show in dock"), isOn: $store.showInDock)
-                    .disabled(!store.showInMenuBar)
-                Toggle(String(localized: "settings.general.show_in_menu_bar", defaultValue: "Show in menu bar"), isOn: $store.showInMenuBar)
-                    .disabled(!store.showInDock)
-                VStack(alignment: .leading, spacing: 4) {
-                    Toggle(String(localized: "settings.general.new_tab_on_launch", defaultValue: "New tab on launch"), isOn: $store.newTabOnLaunch)
-                    Text(String(localized: "settings.general.new_tab_on_launch_description", defaultValue: "Creates an empty tab on launch if none exists."))
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-                VStack(alignment: .leading, spacing: 4) {
-                    Toggle(String(localized: "settings.general.icloud_sync", defaultValue: "iCloud sync"), isOn: Binding(
-                        get: { store.icloudSync },
-                        set: { store.setICloudSync($0) }
-                    ))
-                    Text(String(localized: "settings.general.icloud_sync_description", defaultValue: "Syncs scratch tabs and clipboard history (text only) across devices. File-backed tabs are not synced."))
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                    if store.icloudSync {
-                        Text(lastSyncLabel)
-                            .font(.footnote)
-                            .foregroundStyle(.tertiary)
-                            .onReceive(timer) { now = $0 }
-                    }
-                }
             }
 
-            Section(String(localized: "settings.general.about", defaultValue: "About")) {
-                HStack {
-                    Text(String(localized: "settings.general.version", defaultValue: "Version"))
-                    Spacer()
-                    Text(appVersion)
-                        .foregroundStyle(.secondary)
-                    #if !APPSTORE && canImport(Sparkle)
-                    Button(String(localized: "menu.app.check_for_updates", defaultValue: "Check for updates...")) {
-                        updates.checkForUpdates()
-                    }
-                    .disabled(!updates.canCheckForUpdates)
-                    #endif
-                }
-                #if !APPSTORE && canImport(Sparkle)
-                Toggle(
-                    String(localized: "settings.general.auto_check_updates", defaultValue: "Automatically check for updates"),
-                    isOn: $updates.automaticallyChecksForUpdates
+            Section {
+                SettingsSwitch(
+                    String(localized: "settings.general.icloud_sync", defaultValue: "iCloud sync"),
+                    detail: String(localized: "settings.general.icloud_sync_description", defaultValue: "Syncs scratch tabs and clipboard history (text only) across devices. File-backed tabs are not synced."),
+                    isOn: Binding(get: { store.icloudSync }, set: store.setICloudSync)
                 )
-                #endif
-                HStack {
-                    Text(String(localized: "settings.general.source_code", defaultValue: "Source code"))
-                    Spacer()
-                    Link(String(localized: "settings.general.github", defaultValue: "GitHub"), destination: URL(string: githubURL)!)
+                if store.icloudSync {
+                    Text(lastSyncLabel)
+                        .font(.footnote)
                         .foregroundStyle(.secondary)
+                        .onReceive(timer) { now = $0 }
                 }
             }
         }
-        .formStyle(.grouped)
     }
 
     private var lastSyncLabel: String {
@@ -179,7 +120,7 @@ struct GeneralSettingsView: View {
     }
 }
 
-struct EditorSettingsView: View {
+private struct EditorSettingsView: View {
     @ObservedObject var store: SettingsStore
 
     var body: some View {
@@ -189,12 +130,28 @@ struct EditorSettingsView: View {
                 Toggle(String(localized: "settings.editor.show_line_numbers", defaultValue: "Show line numbers"), isOn: $store.showLineNumbers)
                 Toggle(String(localized: "settings.editor.highlight_current_line", defaultValue: "Highlight current line"), isOn: $store.highlightCurrentLine)
                 Toggle(String(localized: "settings.editor.clickable_links", defaultValue: "Clickable links"), isOn: $store.clickableLinks)
-                VStack(alignment: .leading, spacing: 4) {
-                    Toggle(String(localized: "settings.editor.spell_checking", defaultValue: "Spell checking"), isOn: $store.spellChecking)
-                    Text(String(localized: "settings.editor.spell_checking_description", defaultValue: "Enabled for plain text and markdown only."))
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+                SettingsSwitch(
+                    String(localized: "settings.editor.spell_checking", defaultValue: "Spell checking"),
+                    detail: String(localized: "settings.editor.spell_checking_description", defaultValue: "Enabled for plain text and markdown only."),
+                    isOn: $store.spellChecking
+                )
+                Picker(String(localized: "settings.focus.width", defaultValue: "Focus width"), selection: $store.focusWidth) {
+                    Text(String(localized: "settings.markdown.full", defaultValue: "Full width")).tag(0)
+                    ForEach([520, 680, 840], id: \.self) { width in Text(verbatim: "\(width) pt").tag(width) }
                 }
+            }
+
+            Section("Markdown") {
+                Picker(String(localized: "settings.markdown.mode", defaultValue: "Open Markdown files in"), selection: $store.markdownDefault) {
+                    ForEach(MarkdownMode.allCases, id: \.self) { mode in Text(mode.title).tag(mode) }
+                }
+                Picker(String(localized: "settings.markdown.width", defaultValue: "Reading width"), selection: $store.markdownWidth) {
+                    Text(String(localized: "settings.markdown.full", defaultValue: "Full width")).tag(0)
+                    ForEach([520, 680, 840], id: \.self) { width in Text(verbatim: "\(width) pt").tag(width) }
+                }
+                Toggle(String(localized: "settings.markdown.breaks", defaultValue: "Show single line breaks"), isOn: $store.markdownBreaks)
+                Text(String(localized: "settings.markdown.finder", defaultValue: "To open all .md files in Itsypad, select one in Finder, press ⌘I, choose Itsypad under Open with and click Change All."))
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
 
             Section(String(localized: "settings.editor.indentation", defaultValue: "Indentation")) {
@@ -236,13 +193,11 @@ struct EditorSettingsView: View {
                 Toggle(String(localized: "settings.editor.numbered_lists", defaultValue: "Numbered lists"), isOn: $store.numberedListsEnabled)
                 Toggle(String(localized: "settings.editor.checklists", defaultValue: "Checklists"), isOn: $store.checklistsEnabled)
             }
-
         }
-        .formStyle(.grouped)
     }
 }
 
-struct AppearanceSettingsView: View {
+private struct AppearanceSettingsView: View {
     @ObservedObject var store: SettingsStore
 
     var body: some View {
@@ -279,30 +234,47 @@ struct AppearanceSettingsView: View {
                 }
             }
         }
-        .formStyle(.grouped)
     }
 }
 
-struct ClipboardSettingsView: View {
+private struct ClipboardSettingsView: View {
     @ObservedObject var store: SettingsStore
+
+    private func excludeApps() {
+        let panel = NSOpenPanel()
+        panel.directoryURL = URL(fileURLWithPath: "/Applications")
+        panel.allowedContentTypes = [.applicationBundle]
+        panel.allowsMultipleSelection = true
+        guard panel.runModal() == .OK else { return }
+        let identifiers = panel.urls.compactMap { Bundle(url: $0)?.bundleIdentifier }
+        store.clipboardExcludedApps = Set(store.clipboardExcludedApps + identifiers).sorted()
+    }
 
     var body: some View {
         Form {
             Section {
-                Toggle(String(localized: "settings.clipboard.enable", defaultValue: "Enable clipboard manager"), isOn: $store.clipboardEnabled)
-                if store.clipboardEnabled {
+                Toggle(isOn: $store.clipboardEnabled) {
+                    Label {
+                        Text(String(localized: "settings.clipboard.enable", defaultValue: "Enable clipboard manager"))
+                    } icon: {
+                        Image(systemName: SettingsSection.clipboard.symbol)
+                            .foregroundStyle(.white)
+                            .frame(width: 26, height: 26)
+                            .background(Color(nsColor: SettingsSection.clipboard.tileColor).gradient, in: RoundedRectangle(cornerRadius: 7))
+                    }
+                }
+                .toggleStyle(.switch)
+            }
+
+            Group {
+                Section {
                     ShortcutRecorderView(
                         label: String(localized: "settings.clipboard.show_clipboard", defaultValue: "Show clipboard"),
                         shortcut: $store.clipboardShortcut,
-                        shortcutKeys: Binding(
-                            get: { store.clipboardShortcutKeys },
-                            set: { store.clipboardShortcutKeys = $0 }
-                        )
+                        shortcutKeys: $store.clipboardShortcutKeys
                     )
                 }
-            }
 
-            if store.clipboardEnabled {
                 Section(String(localized: "settings.clipboard.behaviour", defaultValue: "Behaviour")) {
                     Picker(String(localized: "settings.clipboard.default_action", defaultValue: "Default action"), selection: $store.clipboardClickAction) {
                         Text(String(localized: "settings.clipboard.copy_to_clipboard", defaultValue: "Copy to clipboard")).tag("copy")
@@ -324,6 +296,29 @@ struct ClipboardSettingsView: View {
                         Text(String(localized: "settings.clipboard.max_entries", defaultValue: "Clipboard history stores up to 1,000 entries maximum."))
                             .font(.footnote)
                             .foregroundStyle(.secondary)
+                        Text(String(localized: "settings.clipboard.pins", defaultValue: "Pins stay on this Mac until you remove them."))
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                    Picker(String(localized: "settings.clipboard.max_size", defaultValue: "Maximum size per clip"), selection: $store.clipboardMaxMB) {
+                        Text(String(localized: "settings.clipboard.unlimited", defaultValue: "Unlimited")).tag(0)
+                        ForEach([1, 5, 10, 25, 50], id: \.self) { size in Text(verbatim: "\(size) MB").tag(size) }
+                    }
+                    ForEach(store.clipboardExcludedApps, id: \.self) { identifier in
+                        HStack {
+                            let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: identifier)
+                            Text(verbatim: url?.deletingPathExtension().lastPathComponent ?? identifier)
+                                .lineLimit(1).help(identifier)
+                            Spacer()
+                            Button { store.clipboardExcludedApps.removeAll { $0 == identifier } } label: {
+                                Image(systemName: "minus.circle")
+                            }.buttonStyle(.borderless)
+                                .accessibilityLabel(String(localized: "clipboard.card.delete", defaultValue: "Delete"))
+                        }
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Button(String(localized: "settings.clipboard.exclude", defaultValue: "Exclude apps…"), action: excludeApps)
+                        Text(String(localized: "settings.clipboard.detect", defaultValue: "If the source is unknown, Itsypad checks the frontmost app."))
+                            .font(.footnote).foregroundStyle(.secondary)
                     }
                 }
 
@@ -354,10 +349,56 @@ struct ClipboardSettingsView: View {
                     }
                 }
             }
+            .disabled(!store.clipboardEnabled)
         }
-        .formStyle(.grouped)
         .onChange(of: store.clipboardAutoDelete) {
             ClipboardStore.shared.pruneExpiredEntries()
+        }
+    }
+}
+
+private struct AboutSettingsView: View {
+    #if !APPSTORE && canImport(Sparkle)
+    @ObservedObject private var updates = UpdateChecker.shared
+    #endif
+
+    var body: some View {
+        Form {
+            Section {
+                VStack(spacing: 4) {
+                    Image(nsImage: NSApp.applicationIconImage)
+                        .resizable()
+                        .frame(width: 72, height: 72)
+                        .padding(.bottom, 8)
+                        .accessibilityHidden(true)
+                    Text(verbatim: "Itsypad").font(.title2.bold())
+                    let version = String(localized: "settings.general.version", defaultValue: "Version")
+                    Text(verbatim: "\(version) \(appVersion)")
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 12)
+            }
+
+            #if !APPSTORE && canImport(Sparkle)
+            Section {
+                Toggle(
+                    String(localized: "settings.general.auto_check_updates", defaultValue: "Automatically check for updates"),
+                    isOn: $updates.automaticallyChecksForUpdates
+                )
+                Button(String(localized: "menu.app.check_for_updates", defaultValue: "Check for updates...")) {
+                    updates.checkForUpdates()
+                }
+                .disabled(!updates.canCheckForUpdates)
+            }
+            #endif
+
+            Section {
+                LabeledContent(String(localized: "settings.general.source_code", defaultValue: "Source code")) {
+                    Link(String(localized: "settings.general.github", defaultValue: "GitHub"), destination: URL(string: githubURL)!)
+                }
+            }
         }
     }
 }

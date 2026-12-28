@@ -6,18 +6,10 @@ struct ClipboardTabView: NSViewRepresentable {
     var isSelected: Bool = false
 
     func makeNSView(context: Context) -> ClipboardContentView {
-        let view = ClipboardContentView(frame: .zero)
-        view.themeBackground = theme.background
-        view.isDark = theme.isDark
-        view.reloadEntries()
-        return view
+        ClipboardContentView(frame: .zero)
     }
 
     func updateNSView(_ view: ClipboardContentView, context: Context) {
-        view.themeBackground = theme.background
-        view.isDark = theme.isDark
-        if isSelected {
-            view.focusSearchField()
-        }
+        view.update(theme: theme, isSelected: isSelected)
     }
 }

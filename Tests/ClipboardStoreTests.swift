@@ -1,4 +1,5 @@
 import XCTest
+import AppKit
 @testable import ItsypadCore
 
 final class ClipboardStoreTests: XCTestCase {
@@ -17,10 +18,139 @@ final class ClipboardStoreTests: XCTestCase {
     }
 
     override func tearDown() {
+        try? FileManager.default.removeItem(at: tempURL.appendingPathExtension("pins"))
         try? FileManager.default.removeItem(at: tempURL)
         try? FileManager.default.removeItem(at: tempImagesDir)
         store = nil
         super.tearDown()
+    }
+
+    func testLegacyClipboardRetryKeepsImagesAndIndexUntilBothAreSaved() throws {
+        let fm = FileManager.default
+        let old = tempURL.appendingPathExtension("legacy")
+        defer { try? fm.removeItem(at: old) }
+        let oldIndex = old.appendingPathComponent("clipboard.json")
+        let oldImages = old.appendingPathComponent("clipboard-images")
+        try fm.createDirectory(at: oldImages, withIntermediateDirectories: true)
+        let picture = ClipboardEntry(kind: .image, imageFileName: "photo.png")
+        let original = try JSONEncoder().encode([picture])
+        let bytes = Data([0, 1, 2, 3])
+        let src = oldImages.appendingPathComponent("photo.png")
+        let dst = tempImagesDir.appendingPathComponent("photo.png")
+        try bytes.write(to: src)
+        try original.write(to: oldIndex)
+        let corrupt = Data("truncated".utf8)
+        try corrupt.write(to: tempURL)
+        ClipboardStore.migrateLegacyData(from: old, to: tempURL, imagesDir: tempImagesDir)
+        XCTAssertEqual(try Data(contentsOf: tempURL), corrupt)
+        XCTAssertEqual(try Data(contentsOf: oldIndex), original)
+        XCTAssertEqual(try Data(contentsOf: src), bytes)
+
+        let local = ClipboardEntry(text: "Keep locally")
+        try JSONEncoder().encode([local]).write(to: tempURL)
+        try Data([42]).write(to: dst)
+        ClipboardStore.migrateLegacyData(from: old, to: tempURL, imagesDir: tempImagesDir)
+        XCTAssertEqual(try Data(contentsOf: dst), Data([42]))
+        XCTAssertEqual(try Data(contentsOf: src), bytes)
+        XCTAssertEqual(try Data(contentsOf: oldIndex), original)
+        try fm.removeItem(at: dst)
+        ClipboardStore.migrateLegacyData(from: old, to: tempURL, imagesDir: tempImagesDir)
+        XCTAssertFalse(fm.fileExists(atPath: oldIndex.path))
+        XCTAssertEqual(try Data(contentsOf: dst), bytes)
+        let reopened = ClipboardStore(storageURL: tempURL, imagesDirectory: tempImagesDir)
+        XCTAssertEqual(Set(reopened.entries.map(\.id)), [picture.id, local.id])
+    }
+
+    func testLegacyCloudClipboardImportRetriesFailedWrites() throws {
+        let dir = tempURL.appendingPathExtension("missing")
+        let url = dir.appendingPathComponent("clipboard.json")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let cloud = CloudSyncEngineTests.Recorder()
+        let target = ClipboardStore(storageURL: url, imagesDirectory: tempImagesDir, cloud: cloud)
+        let original = ClipboardEntry(text: "Keep locally", timestamp: .distantPast)
+        let item = ClipboardEntry(text: "Another device")
+        let payload = try JSONEncoder().encode([item, item, ClipboardEntry(text: original.text)])
+        target.entries = [original]
+        XCTAssertThrowsError(try target.importKVSClipboard(payload))
+        XCTAssertEqual(target.entries, [original])
+        XCTAssertTrue(cloud.saved.isEmpty)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+        try target.importKVSClipboard(payload)
+        try target.importKVSClipboard(payload)
+        let reopened = ClipboardStore(storageURL: url, imagesDirectory: tempImagesDir)
+        XCTAssertEqual(reopened.entries.map(\.id), [item.id, original.id])
+        XCTAssertEqual(cloud.saved, [item.id])
+    }
+
+    func testPinSurvivesHistoryChangesAndNeverJoinsCloudEntries() throws {
+        let entry = ClipboardEntry(text: "Keep me", timestamp: .distantPast)
+        store.entries = [entry]
+        try store.togglePin(entry)
+        let pin = try XCTUnwrap(store.pins.first)
+        XCTAssertNotEqual(entry.id, pin.id)
+        XCTAssertEqual(store.search(query: ""), [pin])
+        store.removeCloudClipboardEntry(id: entry.id)
+        XCTAssertTrue(store.entries.isEmpty)
+        XCTAssertEqual(store.search(query: "keep", pinnedOnly: true), [pin])
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        store.copyToClipboard(pin, to: board)
+        XCTAssertEqual(board.string(forType: .string), entry.text)
+        XCTAssertTrue(store.entries.isEmpty)
+        store.record(board)
+        XCTAssertEqual(store.search(query: ""), [pin])
+        store.entries = Array(repeating: ClipboardEntry(text: "other"), count: 999) + [entry]
+        store.applyCloudClipboardEntry(.init(id: UUID(), text: "new", timestamp: Date()))
+        XCTAssertFalse(store.entries.contains(entry))
+        store.entries = [entry]
+        store.pruneExpiredEntries(setting: "1h")
+        XCTAssertTrue(store.entries.isEmpty)
+        store.clearAll()
+        let restored = ClipboardStore(storageURL: tempURL, imagesDirectory: tempImagesDir)
+        XCTAssertEqual(restored.pins.first?.id, pin.id)
+        try restored.togglePin(pin)
+        XCTAssertTrue(ClipboardStore(storageURL: tempURL, imagesDirectory: tempImagesDir).pins.isEmpty)
+    }
+
+    @MainActor
+    func testPinnedImageOwnsItsFileAndRecopyKeepsOneCard() async throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let img = NSImage(size: .init(width: 4, height: 4), flipped: false) { rect in
+            NSColor.blue.setFill()
+            rect.fill()
+            return true
+        }
+        board.setData(try XCTUnwrap(img.tiffRepresentation), forType: .tiff)
+        store.record(board, limit: 1)
+        await store.pendingCapture?.value
+        XCTAssertTrue(store.entries.isEmpty)
+        store.record(board)
+        await store.pendingCapture?.value
+        let entry = try XCTUnwrap(store.entries.first)
+        try store.togglePin(entry)
+        let pin = try XCTUnwrap(store.pins.first)
+        XCTAssertNotEqual(pin.imageFileName, entry.imageFileName)
+        XCTAssertEqual(store.search(query: "", imagesOnly: true), [pin])
+        store.clearAll()
+        store.record(board)
+        await store.pendingCapture?.value
+        XCTAssertEqual(store.search(query: "", imagesOnly: true), [pin])
+        let url = tempImagesDir.appendingPathComponent(try XCTUnwrap(pin.imageFileName))
+        XCTAssertNotNil(NSImage(contentsOf: url))
+        try store.togglePin(pin)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+    }
+
+    func testExclusionsAndUTF8ByteLimit() {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        board.setString("🐈", forType: .string)
+        store.record(board, source: "app.ignore", excludedApps: ["app.ignore"])
+        store.record(board, limit: 3)
+        XCTAssertTrue(store.entries.isEmpty)
+        store.record(board, limit: 4)
+        XCTAssertEqual(store.entries.first?.text, "🐈")
     }
 
     // MARK: - search

@@ -36,6 +36,8 @@ schemes:
       config: Debug
     test:
       config: Debug
+      environmentVariables:
+        ITSYPAD_TEST_HOST: "1"
       targets:
         - ItsypadTests
     archive:
@@ -68,8 +70,8 @@ targetTemplates:
         PRODUCT_BUNDLE_IDENTIFIER: com.nickustinov.itsypad
         PRODUCT_NAME: Itsypad
         PRODUCT_MODULE_NAME: ItsypadCore
-        MARKETING_VERSION: "1.20.0"
-        CURRENT_PROJECT_VERSION: "120001"
+        MARKETING_VERSION: "2.0.0"
+        CURRENT_PROJECT_VERSION: "200001"
         CODE_SIGN_ALLOW_ENTITLEMENTS_MODIFICATION: true
         SWIFT_EMIT_LOC_STRINGS: "YES"
         SWIFT_VERSION: "5.9"

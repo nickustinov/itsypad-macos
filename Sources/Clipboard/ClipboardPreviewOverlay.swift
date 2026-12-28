@@ -121,7 +121,9 @@ class ClipboardPreviewOverlay: NSView {
         ])
 
         eventMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self, self.superview != nil else { return event }
+            guard let self, let owner = self.superview as? ClipboardContentView,
+                  !self.isHiddenOrHasHiddenAncestor, self.window === event.window, owner.hasKeyboardFocus,
+                  event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty else { return event }
             switch event.keyCode {
             case 53: // escape
                 self.onDismiss?()

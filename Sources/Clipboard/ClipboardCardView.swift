@@ -1,10 +1,20 @@
 import Cocoa
+import ImageIO
 
 class ClipboardCardView: NSView {
+    private static let thumbnails: NSCache<NSURL, NSImage> = {
+        let cache = NSCache<NSURL, NSImage>()
+        cache.totalCostLimit = 32 * 1024 * 1024
+        return cache
+    }()
+    private static let thumbnailQueue = DispatchQueue(label: "com.nickustinov.itsypad.thumbnails", qos: .userInitiated)
+    private var thumbnailWork: DispatchWorkItem?
     private let previewLabel = CardTextField(label: "")
     private let imageView = NSImageView()
     private let timestampLabel = CardTextField(label: "")
     private let deleteButton = NSButton()
+    private let pinButton = NSButton()
+    private var pinned = false
     private let shortcutBadgeLabel = CardTextField(label: "")
     private let copiedBadge = CardTextField(label: String(localized: "clipboard.copied", defaultValue: "Copied"))
     private let zoomButton = NSButton()
@@ -13,6 +23,7 @@ class ClipboardCardView: NSView {
     private var entry: ClipboardEntry?
     private var copiedFlashWork: DispatchWorkItem?
     var onDelete: ((UUID) -> Void)?
+    var onPin: ((ClipboardEntry) -> Void)?
     var onZoom: ((ClipboardEntry) -> Void)?
     var onActivate: ((ClipboardEntry) -> Void)?
 
@@ -87,6 +98,12 @@ class ClipboardCardView: NSView {
         zoomButton.isHidden = true
         zoomButton.contentTintColor = .secondaryLabelColor
 
+        pinButton.translatesAutoresizingMaskIntoConstraints = false
+        pinButton.isBordered = false
+        pinButton.imagePosition = .imageOnly
+        pinButton.target = self
+        pinButton.action = #selector(pinClicked)
+        addSubview(pinButton)
         addSubview(imageView)
         addSubview(previewLabel)
         addSubview(timestampLabel)
@@ -121,7 +138,11 @@ class ClipboardCardView: NSView {
 
             shortcutBadgeLabel.leadingAnchor.constraint(equalTo: timestampLabel.trailingAnchor, constant: 6),
             shortcutBadgeLabel.centerYAnchor.constraint(equalTo: timestampLabel.centerYAnchor),
-            shortcutBadgeLabel.trailingAnchor.constraint(lessThanOrEqualTo: zoomButton.leadingAnchor, constant: -6),
+            pinButton.trailingAnchor.constraint(equalTo: zoomButton.leadingAnchor, constant: -5),
+            pinButton.centerYAnchor.constraint(equalTo: timestampLabel.centerYAnchor),
+            pinButton.widthAnchor.constraint(equalToConstant: 16),
+            pinButton.heightAnchor.constraint(equalToConstant: 16),
+            shortcutBadgeLabel.trailingAnchor.constraint(lessThanOrEqualTo: pinButton.leadingAnchor, constant: -4),
 
             copiedBadge.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
             copiedBadge.centerYAnchor.constraint(equalTo: timestampLabel.centerYAnchor),
@@ -130,8 +151,13 @@ class ClipboardCardView: NSView {
 
     private func updateHoverControls() {
         let showingCopied = !copiedBadge.isHidden
-        deleteButton.isHidden = !isHovered || showingCopied
+        deleteButton.isHidden = pinned || !isHovered || showingCopied
+        pinButton.isHidden = (!pinned && !isHovered) || showingCopied
         zoomButton.isHidden = !isHovered || showingCopied
+    }
+
+    @objc private func pinClicked() {
+        if let entry { onPin?(entry) }
     }
 
     @objc private func deleteClicked() {
@@ -145,7 +171,17 @@ class ClipboardCardView: NSView {
     }
 
     func configure(with entry: ClipboardEntry, searchQuery: String = "", shortcutIndex: Int? = nil) {
+        thumbnailWork?.cancel()
+        thumbnailWork = nil
         self.entry = entry
+        pinned = ClipboardStore.shared.isPinned(entry.id)
+        let label = pinned ? String(localized: "clipboard.unpin", defaultValue: "Remove pin")
+                           : String(localized: "clipboard.pin", defaultValue: "Pin on this Mac")
+        pinButton.image = NSImage(systemSymbolName: pinned ? "pin.fill" : "pin", accessibilityDescription: label)?
+            .withSymbolConfiguration(.init(pointSize: 11, weight: .medium))
+        pinButton.toolTip = label
+        pinButton.contentTintColor = pinned ? .controlAccentColor : .secondaryLabelColor
+        updateHoverControls()
         previewLabel.maximumNumberOfLines = SettingsStore.shared.clipboardPreviewLines
 
         switch entry.kind {
@@ -160,7 +196,7 @@ class ClipboardCardView: NSView {
             imageView.image = nil
             if let fileName = entry.imageFileName {
                 let fileURL = ClipboardStore.shared.imagesDirectory.appendingPathComponent(fileName)
-                imageView.image = NSImage(contentsOf: fileURL)
+                loadThumbnail(fileURL, id: entry.id)
             }
         }
 
@@ -175,6 +211,35 @@ class ClipboardCardView: NSView {
         }
 
         updateBackground()
+    }
+
+    private func loadThumbnail(_ url: URL, id: UUID) {
+        if let cached = Self.thumbnails.object(forKey: url as NSURL) {
+            imageView.image = cached
+            return
+        }
+        let work = DispatchWorkItem { [weak self] in
+            guard let thumbnail = Self.thumbnail(at: url) else { return }
+            DispatchQueue.main.async {
+                guard let self, self.entry?.id == id else { return }
+                let image = NSImage(cgImage: thumbnail, size: .zero)
+                Self.thumbnails.setObject(image, forKey: url as NSURL, cost: thumbnail.bytesPerRow * thumbnail.height)
+                self.imageView.image = image
+            }
+        }
+        thumbnailWork = work
+        Self.thumbnailQueue.async(execute: work)
+    }
+
+    nonisolated static func thumbnail(at url: URL) -> CGImage? {
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 640,
+            kCGImageSourceShouldCacheImmediately: true
+        ]
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
     }
 
     private func configureTextPreview(text: String, searchQuery: String) {
@@ -236,6 +301,9 @@ class ClipboardCardView: NSView {
     }
 
     func resetState() {
+        entry = nil
+        thumbnailWork?.cancel()
+        thumbnailWork = nil
         copiedFlashWork?.cancel()
         copiedBadge.isHidden = true
         shortcutBadgeLabel.isHidden = true
@@ -287,8 +355,7 @@ class ClipboardCardView: NSView {
         copiedFlashWork?.cancel()
 
         copiedBadge.isHidden = false
-        deleteButton.isHidden = true
-        zoomButton.isHidden = true
+        updateHoverControls()
 
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }

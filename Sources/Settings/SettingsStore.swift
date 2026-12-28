@@ -11,14 +11,15 @@ class SettingsStore: ObservableObject {
     private var isLoading = true
     let defaults: UserDefaults
 
-    @Published var launchAtLogin: Bool = false {
-        didSet {
-            if launchAtLogin {
-                try? SMAppService.mainApp.register()
-            } else {
-                try? SMAppService.mainApp.unregister()
-            }
+    @Published private(set) var launchAtLogin = false
+
+    func setLaunchAtLogin(_ enabled: Bool) {
+        if enabled {
+            try? SMAppService.mainApp.register()
+        } else {
+            try? SMAppService.mainApp.unregister()
         }
+        syncLaunchAtLoginStatus()
     }
 
     @Published var startHiddenAtLogin: Bool = true {
@@ -100,6 +101,32 @@ class SettingsStore: ObservableObject {
         didSet {
             guard !isLoading else { return }
             defaults.set(newTabOnLaunch, forKey: "newTabOnLaunch")
+        }
+    }
+
+    @Published var markdownDefault: MarkdownMode = .document {
+        didSet {
+            guard !isLoading else { return }
+            defaults.set(markdownDefault.rawValue, forKey: "markdownDefault")
+        }
+    }
+
+    @Published var focusMode = false
+    @Published var focusWidth = 680 {
+        didSet { if !isLoading { defaults.set(focusWidth, forKey: "focusWidth") } }
+    }
+
+    @Published var markdownWidth = 0 {
+        didSet {
+            guard !isLoading else { return }
+            defaults.set(markdownWidth, forKey: "markdownWidth")
+        }
+    }
+
+    @Published var markdownBreaks = false {
+        didSet {
+            guard !isLoading else { return }
+            defaults.set(markdownBreaks, forKey: "markdownBreaks")
         }
     }
 
@@ -272,6 +299,14 @@ class SettingsStore: ObservableObject {
         }
     }
 
+    @Published var clipboardMaxMB = 0 {
+        didSet { if !isLoading { defaults.set(clipboardMaxMB, forKey: "clipboardMaxMB") } }
+    }
+
+    @Published var clipboardExcludedApps: [String] = [] {
+        didSet { if !isLoading { defaults.set(clipboardExcludedApps, forKey: "clipboardExcludedApps") } }
+    }
+
     @Published var clipboardAutoDelete: String = "never" {
         didSet {
             guard !isLoading else { return }
@@ -328,6 +363,7 @@ class SettingsStore: ObservableObject {
         syntaxTheme = SyntaxThemeRegistry.themes.contains(where: { $0.id == savedTheme }) ? savedTheme : "itsypad"
         showInDock = defaults.object(forKey: "showInDock") as? Bool ?? true
         showInMenuBar = defaults.object(forKey: "showInMenuBar") as? Bool ?? true
+        if !showInDock && !showInMenuBar { showInMenuBar = true }
         startHiddenAtLogin = defaults.object(forKey: "startHiddenAtLogin") as? Bool ?? true
         newTabOnLaunch = defaults.bool(forKey: "newTabOnLaunch")
         showLineNumbers = defaults.object(forKey: "showLineNumbers") as? Bool ?? true
@@ -336,6 +372,10 @@ class SettingsStore: ObservableObject {
         let savedTabWidth = defaults.integer(forKey: "tabWidth")
         tabWidth = savedTabWidth > 0 ? savedTabWidth : 4
         wordWrap = defaults.object(forKey: "wordWrap") as? Bool ?? true
+        markdownDefault = MarkdownMode(rawValue: defaults.string(forKey: "markdownDefault") ?? "") ?? .document
+        markdownWidth = defaults.integer(forKey: "markdownWidth")
+        focusWidth = defaults.object(forKey: "focusWidth") as? Int ?? 680
+        markdownBreaks = defaults.bool(forKey: "markdownBreaks")
         bulletListsEnabled = defaults.object(forKey: "bulletListsEnabled") as? Bool ?? true
         numberedListsEnabled = defaults.object(forKey: "numberedListsEnabled") as? Bool ?? true
         checklistsEnabled = defaults.object(forKey: "checklistsEnabled") as? Bool ?? true
@@ -369,5 +409,7 @@ class SettingsStore: ObservableObject {
         clipboardFontSize = savedClipboardFontSize > 0 ? savedClipboardFontSize : 11
         clipboardClickAction = defaults.string(forKey: "clipboardClickAction") ?? "copy"
         clipboardAutoDelete = defaults.string(forKey: "clipboardAutoDelete") ?? "never"
+        clipboardMaxMB = defaults.integer(forKey: "clipboardMaxMB")
+        clipboardExcludedApps = defaults.stringArray(forKey: "clipboardExcludedApps") ?? []
     }
 }

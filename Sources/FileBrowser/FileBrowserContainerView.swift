@@ -3,33 +3,29 @@ import AppKit
 final class FileBrowserContainerView: NSView {
     private let headerView = NSView()
     private let folderLabel = NSTextField(labelWithString: "")
-    private let outlineViewController = FileBrowserOutlineView()
-    private let emptyStateButton = NSButton()
-    private let emptyStateHint = NSTextField(labelWithString: "")
+    private let store: FileTreeStore
+    private let outlineViewController: FileBrowserOutlineView
+    private let emptyState = NSStackView()
+    private let divider = NSView()
 
     var onFileSelected: ((URL) -> Void)? {
         get { outlineViewController.onFileSelected }
         set { outlineViewController.onFileSelected = newValue }
     }
 
-    var onClose: (() -> Void)?
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
+    init(store: FileTreeStore) {
+        self.store = store
+        outlineViewController = FileBrowserOutlineView(store: store)
+        super.init(frame: .zero)
         setup()
     }
 
-    required init?(coder: NSCoder) {
-        super.init(coder: coder)
-        setup()
-    }
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
 
     private func setup() {
         wantsLayer = true
         registerForDraggedTypes([.fileURL])
-
-        NotificationCenter.default.addObserver(self, selector: #selector(applyTheme), name: .settingsChanged, object: nil)
-        applyTheme()
 
         // Header
         headerView.translatesAutoresizingMaskIntoConstraints = false
@@ -39,6 +35,7 @@ final class FileBrowserContainerView: NSView {
         folderLabel.translatesAutoresizingMaskIntoConstraints = false
         folderLabel.font = .systemFont(ofSize: 11, weight: .semibold)
         folderLabel.lineBreakMode = .byTruncatingMiddle
+        folderLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         folderLabel.textColor = .secondaryLabelColor
         headerView.addSubview(folderLabel)
 
@@ -53,7 +50,6 @@ final class FileBrowserContainerView: NSView {
         closeFolderButton.isBordered = false
         closeFolderButton.contentTintColor = .secondaryLabelColor
         closeFolderButton.toolTip = String(localized: "file_browser.close_folder_tooltip", defaultValue: "Close folder")
-        closeFolderButton.tag = 1
         headerView.addSubview(closeFolderButton)
 
         // Outline view
@@ -61,34 +57,45 @@ final class FileBrowserContainerView: NSView {
         outlineContainer.translatesAutoresizingMaskIntoConstraints = false
         addSubview(outlineContainer)
 
-        // Empty state – "Open folder" button
-        emptyStateButton.translatesAutoresizingMaskIntoConstraints = false
-        emptyStateButton.title = String(localized: "file_browser.open_folder_button", defaultValue: "Open folder...")
-        emptyStateButton.bezelStyle = .rounded
-        emptyStateButton.target = self
-        emptyStateButton.action = #selector(openFolderAction)
-        emptyStateButton.isHidden = true
-        addSubview(emptyStateButton)
+        let icon = NSImageView()
+        icon.image = NSImage(systemSymbolName: "folder", accessibilityDescription: nil)
+        icon.symbolConfiguration = .init(pointSize: 32, weight: .light)
+        icon.contentTintColor = .secondaryLabelColor
+        icon.setAccessibilityElement(false)
 
-        emptyStateHint.translatesAutoresizingMaskIntoConstraints = false
-        emptyStateHint.stringValue = "⇧⌘O or drag a folder"
-        emptyStateHint.font = .systemFont(ofSize: 11)
-        emptyStateHint.textColor = .tertiaryLabelColor
-        emptyStateHint.alignment = .center
-        emptyStateHint.isHidden = true
-        addSubview(emptyStateHint)
+        let button = NSButton(title: String(localized: "file_browser.open_folder_button", defaultValue: "Open folder..."),
+                              target: self, action: #selector(openFolderAction))
+        button.bezelStyle = .rounded
+        let hint = NSTextField(wrappingLabelWithString: String(localized: "file_browser.drop_hint", defaultValue: "⇧⌘O or drag a folder"))
+        hint.font = .systemFont(ofSize: 11)
+        hint.textColor = .secondaryLabelColor
+        hint.alignment = .center
+
+        emptyState.translatesAutoresizingMaskIntoConstraints = false
+        emptyState.orientation = .vertical
+        emptyState.alignment = .centerX
+        emptyState.spacing = 8
+        emptyState.addArrangedSubview(icon)
+        emptyState.addArrangedSubview(button)
+        emptyState.addArrangedSubview(hint)
+        emptyState.setCustomSpacing(14, after: icon)
+        addSubview(emptyState)
+
+        divider.wantsLayer = true
+        divider.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(divider)
 
         NSLayoutConstraint.activate([
             headerView.topAnchor.constraint(equalTo: topAnchor),
             headerView.leadingAnchor.constraint(equalTo: leadingAnchor),
             headerView.trailingAnchor.constraint(equalTo: trailingAnchor),
-            headerView.heightAnchor.constraint(equalToConstant: 36),
+            headerView.heightAnchor.constraint(equalToConstant: 34),
 
-            folderLabel.leadingAnchor.constraint(equalTo: headerView.leadingAnchor, constant: 8),
+            folderLabel.leadingAnchor.constraint(equalTo: headerView.leadingAnchor, constant: 12),
             folderLabel.centerYAnchor.constraint(equalTo: headerView.centerYAnchor),
             folderLabel.trailingAnchor.constraint(lessThanOrEqualTo: openButton.leadingAnchor, constant: -4),
 
-            closeFolderButton.trailingAnchor.constraint(equalTo: headerView.trailingAnchor, constant: -4),
+            closeFolderButton.trailingAnchor.constraint(equalTo: headerView.trailingAnchor, constant: -8),
             closeFolderButton.centerYAnchor.constraint(equalTo: headerView.centerYAnchor),
             closeFolderButton.widthAnchor.constraint(equalToConstant: 20),
             closeFolderButton.heightAnchor.constraint(equalToConstant: 20),
@@ -103,40 +110,50 @@ final class FileBrowserContainerView: NSView {
             outlineContainer.trailingAnchor.constraint(equalTo: trailingAnchor),
             outlineContainer.bottomAnchor.constraint(equalTo: bottomAnchor),
 
-            emptyStateButton.centerXAnchor.constraint(equalTo: centerXAnchor),
-            emptyStateButton.centerYAnchor.constraint(equalTo: centerYAnchor, constant: -10),
-            emptyStateHint.centerXAnchor.constraint(equalTo: centerXAnchor),
-            emptyStateHint.topAnchor.constraint(equalTo: emptyStateButton.bottomAnchor, constant: 6),
+            emptyState.centerYAnchor.constraint(equalTo: centerYAnchor),
+            emptyState.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
+            emptyState.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
+            hint.widthAnchor.constraint(equalTo: emptyState.widthAnchor),
+            button.widthAnchor.constraint(lessThanOrEqualTo: emptyState.widthAnchor),
+
+            divider.topAnchor.constraint(equalTo: topAnchor),
+            divider.bottomAnchor.constraint(equalTo: bottomAnchor),
+            divider.trailingAnchor.constraint(equalTo: trailingAnchor),
+            divider.widthAnchor.constraint(equalToConstant: 1),
         ])
 
+        applyTheme(EditorTheme.current(for: SettingsStore.shared.appearanceOverride))
         updateState()
 
-        FileTreeStore.shared.onTreeChanged = { [weak self] in
+        store.onTreeChanged = { [weak self] in
             self?.outlineViewController.reloadData()
             self?.updateState()
         }
     }
 
     private func updateState() {
-        let hasFolder = FileTreeStore.shared.rootURL != nil
-        emptyStateButton.isHidden = hasFolder
-        emptyStateHint.isHidden = hasFolder
+        let hasFolder = store.rootURL != nil
+        emptyState.isHidden = hasFolder
+        outlineViewController.view.isHidden = !hasFolder
         headerView.isHidden = !hasFolder
-        folderLabel.stringValue = FileTreeStore.shared.rootURL?.lastPathComponent ?? ""
+        folderLabel.stringValue = store.rootURL?.lastPathComponent ?? ""
+        folderLabel.toolTip = store.rootURL?.path
     }
 
-    @objc private func applyTheme() {
-        let theme = EditorTheme.current(for: SettingsStore.shared.appearanceOverride)
-        layer?.backgroundColor = theme.background.cgColor
+    func applyTheme(_ theme: EditorTheme) {
+        appearance = NSAppearance(named: theme.isDark ? .darkAqua : .aqua)
+        let background = theme.background.blended(withFraction: theme.isDark ? 0.18 : 0.05, of: .black)
+        layer?.backgroundColor = (background ?? theme.background).cgColor
+        divider.layer?.backgroundColor = theme.foreground.withAlphaComponent(0.13).cgColor
         outlineViewController.applyTheme(theme)
     }
 
     @objc private func openFolderAction() {
-        FileTreeStore.shared.openFolder()
+        store.openFolder()
     }
 
     @objc private func closeFolderAction() {
-        FileTreeStore.shared.closeFolder()
+        store.closeFolder()
     }
 
     // MARK: - Drag and drop
@@ -148,7 +165,7 @@ final class FileBrowserContainerView: NSView {
 
     override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
         guard let url = folderURLFrom(sender) else { return false }
-        FileTreeStore.shared.setRootFolder(url)
+        store.setRootFolder(url)
         return true
     }
 

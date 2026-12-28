@@ -1,3 +1,4 @@
+import Combine
 import XCTest
 @testable import ItsypadCore
 
@@ -26,6 +27,52 @@ final class FileWatcherTests: XCTestCase {
 
     // MARK: - watch
 
+    @MainActor
+    func testEditorNoticesValidReplacementAfterUnreadableAtomicSave() throws {
+        try checkTemporaryReplacement { try Data([0xff, 0x80]).write(to: $0, options: .atomic) }
+    }
+
+    @MainActor
+    func testEditorNoticesReplacementAfterTemporaryRemoval() throws {
+        try checkTemporaryReplacement { try FileManager.default.removeItem(at: $0) }
+    }
+
+    @MainActor
+    func testStabilityEditorNoticesReplacementAfterLongRemoval() throws {
+        try checkTemporaryReplacement(delay: 2.8) { try FileManager.default.removeItem(at: $0) }
+    }
+
+    @MainActor
+    private func checkTemporaryReplacement(delay: TimeInterval = 0.6, _ change: (URL) throws -> Void) throws {
+        let url = tempFile("note.md")
+        let original = "# Draft\r\n"
+        let edited = "# Final 🦋\r\n"
+        try Data(original.utf8).write(to: url)
+        let store = TabStore(sessionURL: tempFile("session.json"))
+        let note = TabData(name: "note.md", content: original, language: "markdown", fileURL: url, languageLocked: true)
+        store.tabs = [note]
+        store.selectedTabID = note.id
+        let editor = EditorCoordinator(tabStore: store)
+        let view = try XCTUnwrap(editor.activeTextView())
+        view.setSelectedRange(NSRange(location: 3, length: 0))
+        try change(url)
+        let observed = expectation(description: "valid external edit arrives")
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+            XCTAssertEqual(view.string, original)
+            XCTAssertEqual(store.selectedTab?.content, original)
+            XCTAssertEqual(view.selectedRange().location, 3)
+            do { try Data(edited.utf8).write(to: url, options: .atomic) }
+            catch { XCTFail("Could not replace the file \(error)") }
+        }
+        let subscription = store.$tabs.first { $0.first?.content == edited }.sink { _ in observed.fulfill() }
+        wait(for: [observed], timeout: delay + 3)
+        subscription.cancel()
+        XCTAssertTrue(view === editor.activeTextView())
+        XCTAssertEqual(view.string, edited)
+        XCTAssertEqual(view.selectedRange().location, 3)
+        XCTAssertFalse(store.tabs[0].isDirty)
+    }
+
     func testWatchFiresCallbackOnWrite() {
         let fileURL = tempFile()
         try! "initial".write(to: fileURL, atomically: true, encoding: .utf8)
@@ -36,6 +83,22 @@ final class FileWatcherTests: XCTestCase {
         }
 
         try! "modified".write(to: fileURL, atomically: true, encoding: .utf8)
+        waitForExpectations(timeout: 2)
+    }
+
+    func testRewatchAfterAtomicSaveIgnoresOwnWriteButSeesNextEdit() throws {
+        let url = tempFile("note.md")
+        try "before".write(to: url, atomically: true, encoding: .utf8)
+        let external = expectation(description: "external edit")
+        watcher.watch(url: url) { XCTFail("Received an event from the previous file") }
+        try "saved".write(to: url, atomically: true, encoding: .utf8)
+        watcher.watch(url: url) {
+            XCTAssertEqual(try? String(contentsOf: url), "external")
+            external.fulfill()
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+            try? "external".write(to: url, atomically: true, encoding: .utf8)
+        }
         waitForExpectations(timeout: 2)
     }
 

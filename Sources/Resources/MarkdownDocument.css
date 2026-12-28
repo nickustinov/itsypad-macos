@@ -1,0 +1,216 @@
+* { box-sizing: border-box }
+[hidden] { display: none !important }
+:root {
+    --muted: color-mix(in srgb, var(--ink) 74%, var(--paper));
+    --line: color-mix(in srgb, var(--ink) 13%, var(--paper));
+    --wash: color-mix(in srgb, var(--ink) 5%, var(--paper));
+    --mono: ui-monospace, Menlo, monospace;
+    background: var(--paper);
+    color: var(--ink);
+    accent-color: var(--accent);
+    overflow: hidden;
+    overscroll-behavior: none;
+}
+body { margin: 0; font: 370 var(--size)/1.58 -apple-system, system-ui, sans-serif }
+/* WebKit moves even fixed layers when the root rubber-bands. Only the
+   document should participate in elastic scrolling. */
+#document-scroll {
+    position: absolute; inset: 0; overflow: auto; overscroll-behavior: contain;
+    padding: 0 var(--page-edge);
+}
+/* Allow six points below the fixed controls, including when they wrap. */
+body:has(aside:not([hidden])) main { padding-top: 44px }
+body:has(aside:not([hidden])) section { scroll-margin-top: 44px }
+section[data-kind=list][contenteditable], main[contenteditable] { outline: none; caret-color: var(--accent) }
+li > p { position: relative }
+main { margin: auto; max-width: var(--width); padding: 2em 0 25vh; overflow-wrap: anywhere }
+section { margin-bottom: .95em; scroll-margin-top: 1.4em }
+section[data-kind="heading"] { margin: 1.6em 0 .58em }
+section[data-kind="heading"]:first-child { margin-top: 0; padding-right: 1em }
+section > :first-child { margin-top: 0 }
+section > :last-child { margin-bottom: 0 }
+main.editable section[data-start] { cursor: text }
+p { margin: .7em 0 }
+section[data-spaced] :is(p,h1,h2,h3,h4,h5,h6) { white-space: pre-wrap; tab-size: var(--tab-width, 4) }
+h1, h2, h3, h4, h5, h6 { font-weight: 680; line-height: 1.25; letter-spacing: -.025em; margin: 0 }
+h1 { font-size: 2em; font-weight: 730 }
+h2 { font-size: 1.45em }
+h3 { font-size: 1.21em }
+h4 { font-size: 1.08em }
+h5, h6 { font-size: 1em; color: var(--muted) }
+strong { font-weight: 750 }
+:is(h1,h2,h3,h4,h5,h6) strong { font-weight: 900 }
+a { color: var(--accent); text-underline-offset: .15em; text-decoration-color: color-mix(in srgb, currentColor 50%, transparent) }
+a:hover { text-decoration-color: currentColor }
+mark { color: inherit; background: rgba(253, 199, 31, .34); padding: .05em .13em; border-radius: .2em }
+img { max-width: 100%; height: auto; border-radius: .5em }
+hr { border: none; border-top: 1px solid var(--line); margin: 1.8em 0 }
+blockquote { border-left: 3px solid var(--accent); margin: 1.25em 0; padding: .12em 1em; color: var(--muted) }
+blockquote > :first-child { margin-top: 0 }
+blockquote > :last-child { margin-bottom: 0 }
+ul, ol { padding-left: 1.48em }
+li { padding-left: .1em; margin: .22em 0; min-height: 1lh }
+/* Keep row text above WebKit's selection background across list items. */
+li > span[data-start], li > p > span[data-start] { position: relative; display: block; min-height: 1lh }
+li::marker { color: var(--muted) }
+/* WebKit paints selected native markers above, below or outside the
+   highlight depending on which end of the range the row occupies. */
+ol > li { position: relative; list-style: none }
+ol > li:not(:has(> input, > p:first-child > input))::before {
+    content: counter(list-item) "."; position: absolute; inset-inline-end: calc(100% + .26em);
+    color: var(--muted); pointer-events: none; user-select: none;
+}
+li:has(> input), li:has(> p:first-child > input) { list-style: none }
+input[type=checkbox] {
+    -webkit-user-select: none; user-select: none;
+    appearance: none; position: absolute; width: 1.05em; height: 1.05em;
+    border-radius: .3em; border: 1.4px solid var(--muted);
+    font-size: inherit; margin: .27em 0 0 -1.54em; cursor: pointer;
+}
+input:checked { background: var(--accent); border-color: var(--accent) }
+input:checked::before {
+    content: ""; display: block; width: .47em; height: .24em; border: solid var(--paper);
+    border-width: 0 0 .13em .13em; transform: translate(.18em, .21em) rotate(-45deg);
+}
+input:hover { border-color: var(--accent) }
+input:disabled { cursor: default }
+li:has(> input:checked):not(:has(ul,ol)) { color: var(--muted) }
+section[data-kind=table] { overflow-x: auto }
+table { border-spacing: 0; font-size: .92em; border: 1px solid var(--line); border-radius: .5em; overflow: hidden }
+th, td { padding: .37em .68em; min-width: 6em; text-align: left; vertical-align: top; overflow-wrap: break-word; scroll-margin-top: 54px }
+:is(th,td).compact { white-space: nowrap }
+:is(th,td).compact .inline-editor { white-space: pre }
+td:not(.compact) { min-width: 11em }
+th + th, td + td { border-left: 1px solid var(--line) }
+:is(th,td):has(.inline-editor) { box-shadow: inset 0 0 0 1.5px var(--accent); background: color-mix(in srgb, var(--accent) 6%, var(--paper)) }
+th[align=center], td[align=center] { text-align: center }
+th[align=right], td[align=right] { text-align: right }
+th { font-weight: 600; background: var(--wash) }
+td { border-top: 1px solid var(--line) }
+td:empty::before, th:empty::before { content: "\00a0" }
+code, kbd { font: .88em/1.5 var(--mono); background: var(--wash); padding: .12em .3em; border-radius: .3em }
+kbd { border: 1px solid var(--line); border-bottom-width: 2px }
+pre { margin: 0; padding: 0; background: var(--wash); border: 1px solid var(--line); border-radius: .7em; overflow: hidden }
+pre code.hljs { display: block; background: transparent; padding: 0; overflow-x: auto; font-size: .85em; tab-size: var(--tab-width, 4) }
+pre > header {
+    display: flex; align-items: center; justify-content: space-between; padding: .4em .7em .4em 1.25em;
+    border-bottom: 1px solid var(--line);
+    color: var(--muted); font: 500 12px -apple-system; user-select: none; cursor: default;
+}
+button { background: transparent; border: none; font: inherit; color: inherit; border-radius: 6px; cursor: pointer }
+button:hover { background: var(--line); color: var(--ink) }
+header button { padding: .32em .62em }
+header button:first-of-type { margin-inline-start: auto }
+header button[data-action=deleteCode] { display: grid; place-items: center; width: 24px; height: 21px; padding: 0 }
+header button[data-action=deleteCode]:hover { color: #fa5249 }
+nav, #choices, #outline {
+    position: fixed; z-index: 1; background: color-mix(in srgb, var(--paper) 98%, transparent);
+    -webkit-backdrop-filter: blur(20px); border: 1px solid var(--line); border-radius: 12px;
+    box-shadow: 0 4px 20px #0002; user-select: none;
+}
+#outline {
+    display: grid; place-items: center; padding: 0; right: 12px; top: 8px; height: 30px; width: 30px;
+    box-shadow: 0 2px 6px #0000000a; color: var(--muted); border-radius: 50%;
+}
+body:has(aside:not([hidden])) :is(#outline,nav) { left: 12px; right: auto }
+#outline:hover, #outline[aria-expanded=true] { color: var(--accent); background: var(--wash) }
+svg { vertical-align: middle; pointer-events: none }
+nav { top: 46px; right: 12px; max-height: 70vh; overflow-y: auto; padding: 5px; width: min(285px, 90vw) }
+nav button { width: 100%; text-align: left; padding: 6px 9px; font-size: 13px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+nav button.current { color: var(--accent); background: var(--wash) }
+aside {
+    position: fixed; top: 8px; right: 16px; z-index: 2; display: flex; gap: 7px;
+    font: 13px -apple-system; user-select: none;
+}
+aside > * {
+    height: 30px; display: flex; justify-content: center; align-items: center;
+    border-radius: 18px; border: 1px solid var(--line); padding: 0 9px; gap: 6px;
+    background: color-mix(in srgb, var(--paper) 89%, transparent);
+    box-shadow: inset 0 1px #ffffff18, 0 2px 8px #00000009;
+    -webkit-backdrop-filter: blur(20px) saturate(155%);
+}
+aside .group { gap: 1px; padding: 0 2px }
+aside .group button { width: 34px; height: 24px; border-radius: 12px }
+aside [data-format=link] { width: 30px; padding: 0 }
+aside [data-menu=format] { min-width: 70px; font-weight: 550; max-width: 120px }
+aside [data-menu=format] span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+aside [data-menu]::after {
+    content: ""; flex: none; width: 5px; height: 5px; margin: -3px 2px 0;
+    border: solid var(--muted); border-width: 0 1.5px 1.5px 0; transform: rotate(45deg);
+}
+aside i { font: italic 600 14px Georgia, serif }
+aside button:is([aria-pressed=true],[aria-expanded=true]) { color: var(--accent); background: var(--wash) }
+aside button[aria-pressed=true] { background: color-mix(in srgb, var(--accent) 17%, var(--paper)) }
+#choices {
+    z-index: 3; top: 49px; width: min(212px, 95vw); padding: 6px; border-radius: 19px;
+    font: 13px -apple-system; box-shadow: 0 7px 25px #0002, 0 1px 5px #0001;
+}
+#choices::before {
+    content: ""; position: absolute; top: -6px; left: var(--pointer);
+    width: 10px; height: 10px; background: var(--paper); border: solid var(--line);
+    border-width: 1px 0 0 1px; transform: translateX(-50%) rotate(45deg);
+}
+#choices > div { max-height: calc(100vh - 70px); overflow: auto }
+#choices h6 { font: 550 11px -apple-system; text-align: center; margin: 1px 0 5px }
+#choices button { width: 100%; text-align: left; min-height: 26px; padding: 3px 8px 3px 26px; position: relative; border-radius: 9px }
+#choices button[aria-checked=true]::before { content: "✓"; position: absolute; left: 6px; top: 50%; transform: translateY(-50%); font: 600 13px -apple-system }
+#choices button:hover { color: white; background: #007aff }
+#choices button small { display: inline-block; font: 13px -apple-system; width: 23px; opacity: .8 }
+#choices button[data-action=fence]::after { content: "›"; float: right; font-size: 16px }
+#choices hr { margin: 5px 0 }
+#choices button[data-action]:not([aria-checked]) { padding-left: 10px }
+#choices button[data-action=deleteTable]:not(:hover) { color: #fa5249 }
+textarea, .inline-editor {
+    display: block; width: 100%; padding: 0; margin: 0; border: 0; outline: 0; resize: none; overflow: hidden;
+    background: transparent; color: var(--ink); font: inherit; letter-spacing: inherit; caret-color: var(--accent);
+    tab-size: var(--tab-width, 4); min-height: 1lh; scroll-margin-top: 54px;
+}
+.inline-editor { white-space: pre-wrap; overflow: visible; cursor: text; overflow-wrap: anywhere }
+.inline-editor a { text-decoration: underline }
+textarea.raw { font: .9em/1.55 var(--mono) }
+/* The padding belongs to the field while editing, so a drag that starts
+   or ends in the gutter still targets the same native text selection. */
+pre code.hljs:not(:has(> textarea.raw)), pre code textarea.raw { padding: .8em 1.12em }
+pre code textarea.raw { font: inherit; white-space: pre; overflow-x: auto; tab-size: inherit }
+aside button:disabled, #choices button:disabled { opacity: .4; pointer-events: none }
+#choices button[data-action^=h] { font-weight: 660; letter-spacing: -.025em }
+#choices button[data-action=h1] { font-size: 22px }
+#choices button[data-action=h2] { font-size: 18px }
+#choices button[data-action=h3] { font-size: 16px }
+#choices button[data-action=h4] { font-size: 14px }
+#choices button[data-action=h6] { font-size: 12px }
+#choices .link-controls { display: flex; gap: 5px }
+#choices .link-controls input {
+    flex: 1; min-width: 0; height: 28px; padding: 0 8px; font: inherit; color: inherit;
+    background: var(--wash); border: 1px solid var(--line); border-radius: 8px; caret-color: var(--accent);
+}
+#choices .link-controls button { width: 28px; text-align: center; padding: 0; background: var(--wash) }
+/* The popover scrolls. Keep focus inside each control so the edges stay rounded. */
+#choices .link-controls > * { outline: 1px solid transparent; outline-offset: -1px }
+#choices .link-controls :focus { outline-color: color-mix(in srgb, var(--accent) 78%, var(--paper)) }
+#empty { color: var(--muted); cursor: text }
+@media (max-width: 520px) {
+    body:has(aside:not([hidden])) main { padding-top: 39px }
+    #outline { top: 6px; right: 6px; height: 26px; width: 26px }
+    aside { gap: 4px; top: 6px; right: 6px }
+    aside > * { padding: 0 6px; height: 27px; gap: 3px }
+    aside .group button { width: 26px; height: 22px; padding: 0 }
+    aside [data-menu=format] { min-width: 52px; max-width: 65px }
+    aside [data-menu=list]:disabled { display: none }
+    body:has(aside:not([hidden])) :is(#outline,nav) { left: 6px }
+}
+@media (max-width: 450px) {
+    h1 { font-size: 1.7em }
+    h2 { font-size: 1.3em }
+    main { padding-top: 1.35em }
+}
+@media (max-width: 325px) {
+    aside .group button { width: 23px }
+    aside [data-menu=format] { min-width: 41px; max-width: 62px }
+    aside > * { padding: 0 4px }
+    aside [data-format=link] { width: 26px }
+}
+@media (max-width: 280px) {
+    aside { max-width: calc(100vw - 46px); flex-wrap: wrap; justify-content: flex-end }
+    body:has(aside:not([hidden])) main { padding-top: 70px }
+}

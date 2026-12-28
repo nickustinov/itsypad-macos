@@ -17,12 +17,45 @@ struct CloudClipboardRecord {
     var timestamp: Date
 }
 
+protocol CloudChangeRecorder: AnyObject {
+    func recordChanged(_ id: UUID)
+    func recordDeleted(_ id: UUID)
+}
+
+/// Cancelling a delayed task cannot interrupt an atomic write already in
+/// progress. Flush on the same serial queue so the latest snapshot wins.
+final class CloudMetadataWriter {
+    private let queue = DispatchQueue(label: "com.nickustinov.itsypad.cloud-metadata", qos: .utility)
+    private var pending: DispatchWorkItem?
+    private let url: URL
+
+    init(url: URL) { self.url = url }
+
+    func save(_ snapshot: [String: Data], immediately: Bool = false) {
+        pending?.cancel()
+        let work = DispatchWorkItem { [url] in
+            do {
+                try JSONEncoder().encode(snapshot).write(to: url, options: .atomic)
+            } catch {
+                NSLog("Failed to save cloud metadata: \(error)")
+            }
+        }
+        if immediately {
+            pending = nil
+            queue.sync(execute: work)
+        } else {
+            pending = work
+            queue.asyncAfter(deadline: .now() + 0.5, execute: work)
+        }
+    }
+}
+
 /// All mutable state (recordMetadata, syncEngine, container) is
 /// confined to the main thread: the public API asserts main, and CKSyncEngine
 /// delegate callbacks hop to the main actor before touching anything. That
 /// confinement is what justifies `@unchecked Sendable` (required by
 /// CKSyncEngineDelegate).
-final class CloudSyncEngine: @unchecked Sendable {
+final class CloudSyncEngine: CloudChangeRecorder, @unchecked Sendable {
     static let shared = CloudSyncEngine()
 
     enum RecordType: String {
@@ -43,7 +76,7 @@ final class CloudSyncEngine: @unchecked Sendable {
 
     private var syncEngine: CKSyncEngine?
     private let stateURL: URL
-    private let metadataURL: URL
+    private let metadataWriter: CloudMetadataWriter
 
     // Cache of last-known server record data (system fields) per record ID, for conflict detection
     private var recordMetadata: [String: Data] = [:]
@@ -55,9 +88,12 @@ final class CloudSyncEngine: @unchecked Sendable {
         let itsypadDir = appSupport.appendingPathComponent("Itsypad")
         try? FileManager.default.createDirectory(at: itsypadDir, withIntermediateDirectories: true)
         stateURL = itsypadDir.appendingPathComponent("cloud-sync-state.data")
-        metadataURL = itsypadDir.appendingPathComponent("cloud-record-metadata.json")
-
-        loadRecordMetadata()
+        let metadataURL = itsypadDir.appendingPathComponent("cloud-record-metadata.json")
+        metadataWriter = CloudMetadataWriter(url: metadataURL)
+        if let data = try? Data(contentsOf: metadataURL),
+           let decoded = try? JSONDecoder().decode([String: Data].self, from: data) {
+            recordMetadata = decoded
+        }
     }
 
     /// Call after app launch to start sync if the user has it enabled.
@@ -173,19 +209,6 @@ final class CloudSyncEngine: @unchecked Sendable {
 
     // MARK: - Record metadata cache
 
-    private func loadRecordMetadata() {
-        guard let data = try? Data(contentsOf: metadataURL),
-              let decoded = try? JSONDecoder().decode([String: Data].self, from: data) else { return }
-        recordMetadata = decoded
-    }
-
-    /// Debounced: the metadata dictionary can hold thousands of entries and is
-    /// touched once per record during a sync batch – encoding and writing the
-    /// whole file per record would dominate sync time. A crash inside the
-    /// debounce window only loses change tags, which the conflict handler
-    /// recovers on the next save.
-    private var metadataSaveWork: DispatchWorkItem?
-
     /// Poll fallback: development/Developer ID builds without a push-enabled
     /// provisioning profile never receive CloudKit silent pushes, so an idle
     /// foreground app would only sync on activation. Fetches are change-token
@@ -195,25 +218,11 @@ final class CloudSyncEngine: @unchecked Sendable {
     private var pollTimer: Timer?
 
     private func saveRecordMetadata() {
-        metadataSaveWork?.cancel()
-        let snapshot = recordMetadata
-        let url = metadataURL
-        let work = DispatchWorkItem {
-            guard let data = try? JSONEncoder().encode(snapshot) else { return }
-            try? data.write(to: url, options: .atomic)
-        }
-        metadataSaveWork = work
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.5, execute: work)
+        metadataWriter.save(recordMetadata)
     }
 
-    /// Write pending metadata immediately. The debounced save is lost if the
-    /// process quits inside the window – a stale/empty metadata file makes the
-    /// next launch look like a first sync and re-uploads everything.
     func flushRecordMetadata() {
-        metadataSaveWork?.cancel()
-        metadataSaveWork = nil
-        guard let data = try? JSONEncoder().encode(recordMetadata) else { return }
-        try? data.write(to: metadataURL, options: .atomic)
+        metadataWriter.save(recordMetadata, immediately: true)
     }
 
     private func cacheRecordSystemFields(_ record: CKRecord) {
@@ -296,7 +305,7 @@ final class CloudSyncEngine: @unchecked Sendable {
         }
     }
 
-    private func applyScratchTabRecord(_ record: CKRecord) {
+    private func applyScratchTabRecord(_ record: CKRecord, serverWonConflict: Bool = false) {
         guard let name = record["name"] as? String,
               let content = record["content"] as? String,
               let language = record["language"] as? String,
@@ -315,7 +324,7 @@ final class CloudSyncEngine: @unchecked Sendable {
             languageLocked: languageLocked,
             lastModified: lastModified
         )
-        TabStore.shared.applyCloudTab(tabRecord)
+        TabStore.shared.applyCloudTab(tabRecord, serverWonConflict: serverWonConflict)
     }
 
     private func applyClipboardEntryRecord(_ record: CKRecord) {
@@ -352,7 +361,7 @@ final class CloudSyncEngine: @unchecked Sendable {
         } else {
             // Server wins: accept server version
             cacheRecordSystemFields(serverRecord)
-            applyScratchTabRecord(serverRecord)
+            applyScratchTabRecord(serverRecord, serverWonConflict: true)
             return false
         }
     }
@@ -376,6 +385,7 @@ extension CloudSyncEngine: CKSyncEngineDelegate {
 
     @MainActor
     private func processEvent(_ event: CKSyncEngine.Event, syncEngine: CKSyncEngine) {
+        guard self.syncEngine === syncEngine else { return }
         switch event {
         case .stateUpdate(let stateUpdate):
             saveStateSerialization(stateUpdate.stateSerialization)
@@ -423,7 +433,8 @@ extension CloudSyncEngine: CKSyncEngineDelegate {
 
         // Snapshot record content on the main actor – TabStore/ClipboardStore
         // and recordMetadata are main-thread state
-        let records: [CKRecord.ID: CKRecord] = await MainActor.run {
+        let snapshot: [CKRecord.ID: CKRecord]? = await MainActor.run {
+            guard self.syncEngine === syncEngine else { return nil }
             var map = [CKRecord.ID: CKRecord]()
             for change in changes {
                 guard case .saveRecord(let recordID) = change,
@@ -436,6 +447,7 @@ extension CloudSyncEngine: CKSyncEngineDelegate {
             return map
         }
 
+        guard let records = snapshot else { return nil }
         let batch = await CKSyncEngine.RecordZoneChangeBatch(pendingChanges: changes) { recordID in
             if let record = records[recordID] {
                 return record
@@ -545,11 +557,15 @@ extension CloudSyncEngine: CKSyncEngineDelegate {
 
     private func clearLocalCloudState() {
         recordMetadata.removeAll()
-        saveRecordMetadata()
+        flushRecordMetadata()
         try? FileManager.default.removeItem(at: stateURL)
     }
 
     private static let hasCloudKitEntitlement: Bool = {
+        #if SWIFT_PACKAGE
+        // SwiftPM runs XCTest without Xcode's configuration file or an entitled app host.
+        if NSClassFromString("XCTestCase") != nil { return false }
+        #endif
         return ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil
     }()
 }

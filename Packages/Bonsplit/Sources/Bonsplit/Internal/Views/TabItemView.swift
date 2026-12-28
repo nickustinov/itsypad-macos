@@ -12,6 +12,7 @@ struct TabItemView: View {
 
     @State private var isHovered = false
     @State private var isCloseHovered = false
+    @State private var menuRevision = 0
 
     var body: some View {
         HStack(spacing: TabBarMetrics.contentSpacing) {
@@ -60,37 +61,10 @@ struct TabItemView: View {
             }
         }
         .contextMenu {
-            let items = contextMenuItems()
-            if !items.isEmpty {
-                ForEach(items) { item in
-                    switch item.kind {
-                    case .separator:
-                        Divider()
-                    case .info:
-                        Button {} label: {
-                            if let icon = item.icon {
-                                Label(item.title, systemImage: icon)
-                            } else {
-                                Text(item.title)
-                            }
-                        }
-                        .disabled(true)
-                    case .action:
-                        Button {
-                            item.action()
-                        } label: {
-                            if let icon = item.icon {
-                                Label(item.title, systemImage: icon)
-                            } else if item.isChecked == true {
-                                Label(item.title, systemImage: "checkmark")
-                            } else {
-                                Text(item.title)
-                            }
-                        }
-                        .disabled(!item.isEnabled)
-                    }
-                }
-            }
+            // SwiftUI can reuse the previous menu when a toggle changes the
+            // document format without changing the tab title or dirty flag.
+            TabContextMenu(contextMenuItems: contextMenuItems, onToggle: { menuRevision += 1 })
+                .id(menuRevision)
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(tab.title)
@@ -167,6 +141,44 @@ struct TabItemView: View {
         .frame(width: TabBarMetrics.closeButtonSize, height: TabBarMetrics.closeButtonSize)
         .animation(.easeInOut(duration: TabBarMetrics.hoverDuration), value: isHovered)
         .animation(.easeInOut(duration: TabBarMetrics.hoverDuration), value: isCloseHovered)
+    }
+}
+
+private struct TabContextMenu: View {
+    let contextMenuItems: () -> [TabContextMenuItem]
+    let onToggle: () -> Void
+
+    var body: some View {
+        ForEach(contextMenuItems()) { item in
+            switch item.kind {
+            case .separator:
+                Divider()
+            case .info:
+                Button {} label: { menuLabel(item) }
+                    .disabled(true)
+            case .action:
+                if let checked = item.isChecked {
+                    Toggle(isOn: Binding(get: { checked }, set: { value in
+                        guard value != checked else { return }
+                        item.action()
+                        onToggle()
+                    })) { menuLabel(item) }
+                    .disabled(!item.isEnabled)
+                } else {
+                    Button(action: item.action) { menuLabel(item) }
+                        .disabled(!item.isEnabled)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func menuLabel(_ item: TabContextMenuItem) -> some View {
+        if let icon = item.icon {
+            Label(item.title, systemImage: icon)
+        } else {
+            Text(item.title)
+        }
     }
 }
 

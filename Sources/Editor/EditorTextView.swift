@@ -1,12 +1,63 @@
 import AppKit
 
 final class EditorTextView: NSTextView {
+    // Keep undo attached to the tab, even while the document view has focus.
+    private let tabUndoManager = UndoManager()
+    override var undoManager: UndoManager? { tabUndoManager }
+    @objc func undo(_ sender: Any?) { tabUndoManager.undo() }
+    @objc func redo(_ sender: Any?) { tabUndoManager.redo() }
+
+    override func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(undo(_:)) { return tabUndoManager.canUndo }
+        if menuItem.action == #selector(redo(_:)) { return tabUndoManager.canRedo }
+        return super.validateMenuItem(menuItem)
+    }
+
     static let fileDropNotification = Notification.Name("editorTextViewFileDrop")
     static let didReceiveClickNotification = Notification.Name("editorTextViewDidReceiveClick")
 
     override var acceptsFirstResponder: Bool { true }
     override var mouseDownCanMoveWindow: Bool { false }
     override var isOpaque: Bool { false }
+
+    // Keep an offset until the source surface is attached at its new width.
+    // The old layout can still belong to the previous split pane.
+    var pendingMarkdownAnchor: Int?
+
+    func restoreMarkdownAnchorIfNeeded() {
+        guard let anchor = pendingMarkdownAnchor, let window else { return }
+        window.contentView?.layoutSubtreeIfNeeded()
+        guard !visibleRect.isEmpty else { return }
+        pendingMarkdownAnchor = nil
+        scrollToSourceOffset(anchor)
+    }
+
+    var visibleSourceOffset: Int {
+        guard visibleRect.minY > 0 else { return 0 }
+        // scrollToSourceOffset aligns a line in text-container coordinates.
+        // Hit testing takes view coordinates, including the text inset.
+        let origin = textContainerOrigin
+        return characterIndexForInsertion(at: NSPoint(x: origin.x, y: visibleRect.minY + origin.y + 2))
+    }
+
+    func scrollToSourceOffset(_ offset: Int) {
+        guard let layout = layoutManager, let scrollView = enclosingScrollView else { return }
+        var y: CGFloat = 0
+        if offset > 0, !string.isEmpty {
+            let index = min(offset, (string as NSString).length - 1)
+            let glyph = layout.glyphIndexForCharacter(at: index)
+            y = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil).minY
+            // After a width change TextKit may have measured only up to the
+            // anchor. Lay out the destination viewport before clamping to
+            // the bottom, or a narrow split can jump several paragraphs up.
+            if let container = textContainer, y + visibleRect.height > bounds.height {
+                let viewport = NSRect(x: 0, y: y, width: container.size.width, height: visibleRect.height)
+                layout.ensureLayout(forBoundingRect: viewport, in: container)
+            }
+        }
+        scrollView.contentView.scroll(to: NSPoint(x: 0, y: max(0, min(y, bounds.height - visibleRect.height))))
+        scrollView.reflectScrolledClipView(scrollView.contentView)
+    }
 
     // MARK: - Current line highlight
 
@@ -61,6 +112,7 @@ final class EditorTextView: NSTextView {
     }
 
     var onTextChange: ((String) -> Void)?
+    var onMarkdownUndo: (([String: Int]) -> Void)?
     var isActiveTab: Bool = true
 
     private var listsAllowed: Bool {
@@ -87,6 +139,10 @@ final class EditorTextView: NSTextView {
         super.viewDidMoveToWindow()
         registerForDraggedTypes([.fileURL])
         updateLinkTrackingArea()
+        // SwiftUI can attach a reused source view after the selection update.
+        if window != nil, pendingMarkdownAnchor != nil {
+            DispatchQueue.main.async { [weak self] in self?.restoreMarkdownAnchorIfNeeded() }
+        }
     }
 
     // MARK: - Link hover cursor
@@ -167,6 +223,8 @@ final class EditorTextView: NSTextView {
 
     // MARK: - File drop from Finder
 
+    var markdownFolder: (() -> URL?)?
+
     override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
         guard isFileURLDrag(sender) else { return [] }
         return .copy
@@ -177,6 +235,11 @@ final class EditorTextView: NSTextView {
         let urls = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [
             .urlReadingFileURLsOnly: true
         ]) as? [URL] ?? []
+        if MarkdownImageDrop.accepts(urls), let folder = markdownFolder?() {
+            let point = convert(sender.draggingLocation, from: nil)
+            let offset = characterIndexForInsertion(at: point)
+            return MarkdownImageDrop.insert(urls, folder: folder, view: self, offset: offset, block: false)
+        }
         if !urls.isEmpty {
             NotificationCenter.default.post(name: Self.fileDropNotification, object: nil, userInfo: ["urls": urls])
         }
@@ -233,7 +296,7 @@ final class EditorTextView: NSTextView {
             ))
 
             if listsAllowed, let match = ListHelper.parseLine(currentLine), ListHelper.isKindEnabled(match.kind) {
-                if ListHelper.isEmptyItem(currentLine, match: match) {
+                if sel.length == 0 && ListHelper.isEmptyItem(currentLine, match: match) {
                     // Empty list item — remove prefix, exit list mode
                     let prefixRange = NSRange(location: lineRange.location, length: currentLine.utf16.count)
                     if shouldChangeText(in: prefixRange, replacementString: "") {
@@ -244,13 +307,13 @@ final class EditorTextView: NSTextView {
                 } else {
                     // Continue list with next prefix
                     let next = ListHelper.nextPrefix(for: match)
-                    super.insertText("\n" + next, replacementRange: replacementRange)
+                    super.insertText(ns.preferredLineEnding(at: sel.location) + next, replacementRange: replacementRange)
                 }
                 return
             }
 
             let indent = currentLine.prefix { $0 == " " || $0 == "\t" }
-            super.insertText("\n" + indent, replacementRange: replacementRange)
+            super.insertText(ns.preferredLineEnding(at: sel.location) + indent, replacementRange: replacementRange)
             return
         }
 
@@ -258,14 +321,13 @@ final class EditorTextView: NSTextView {
         if s == "\t" {
             let sel = selectedRange()
             if sel.length > 0 {
-                indentSelectedLines()
+                shiftSelectedLines(outdent: false)
                 return
             }
             // On a list line, indent the whole line instead of inserting a tab
             let ns = string as NSString
             let lineRange = ns.lineRange(for: NSRange(location: sel.location, length: 0))
-            let lineText = ns.substring(with: lineRange)
-            let cleanLine = lineText.hasSuffix("\n") ? String(lineText.dropLast()) : lineText
+            let cleanLine = ns.lineParts(lineRange).body
             if listsAllowed, let listMatch = ListHelper.parseLine(cleanLine), ListHelper.isKindEnabled(listMatch.kind) {
                 let indent = SettingsStore.shared.indentString
                 if case .ordered(let n) = listMatch.kind, n != 1 {
@@ -334,8 +396,7 @@ final class EditorTextView: NSTextView {
         let columnOffset = sel.location - lineRange.location
 
         // Check if cursor is at content start of a list item — remove the prefix
-        let lineText = ns.substring(with: lineRange)
-        let cleanLine = lineText.hasSuffix("\n") ? String(lineText.dropLast()) : lineText
+        let cleanLine = ns.lineParts(lineRange).body
         if listsAllowed, let match = ListHelper.parseLine(cleanLine), ListHelper.isKindEnabled(match.kind), columnOffset == match.contentStart {
             let prefixRange = NSRange(location: lineRange.location, length: match.contentStart)
             if shouldChangeText(in: prefixRange, replacementString: match.indent) {
@@ -379,7 +440,7 @@ final class EditorTextView: NSTextView {
     func indentLines() {
         let sel = selectedRange()
         if sel.length > 0 {
-            indentSelectedLines()
+            shiftSelectedLines(outdent: false)
         } else {
             indentCurrentLine()
         }
@@ -388,7 +449,7 @@ final class EditorTextView: NSTextView {
     func outdentLines() {
         let sel = selectedRange()
         if sel.length > 0 {
-            unindentSelectedLines()
+            shiftSelectedLines(outdent: true)
         } else {
             unindentCurrentLine()
         }
@@ -408,24 +469,25 @@ final class EditorTextView: NSTextView {
         }
     }
 
-    private func indentSelectedLines() {
-        let indent = SettingsStore.shared.indentString
+    private func shiftSelectedLines(outdent: Bool) {
+        let settings = SettingsStore.shared
+        let indent = settings.indentString
         let ns = string as NSString
-        let sel = selectedRange()
-        let lineRange = ns.lineRange(for: sel)
-
+        let lineRange = ns.lineRange(for: selectedRange())
+        let original = ns.substring(with: lineRange)
         var newText = ""
-        var addedChars = 0
-        ns.substring(with: lineRange).enumerateLines { line, _ in
-            newText += indent + line + "\n"
-            addedChars += indent.count
+        // Keep each line's original terminator, including mixed LF and CRLF.
+        original.enumerateSubstrings(in: original.startIndex..., options: .byLines) { _, _, range, _ in
+            let line = original[range]
+            if outdent {
+                let count = line.first == "\t" ? 1 : line.prefix(settings.tabWidth).prefix { $0 == " " }.count
+                newText += line.dropFirst(count)
+            } else {
+                newText += indent
+                newText += line
+            }
         }
-        // Remove trailing newline if original didn't end with one
-        if lineRange.location + lineRange.length <= ns.length,
-           !ns.substring(with: lineRange).hasSuffix("\n") {
-            newText = String(newText.dropLast())
-        }
-
+        guard original != newText else { return }
         if shouldChangeText(in: lineRange, replacementString: newText) {
             textStorage?.replaceCharacters(in: lineRange, with: newText)
             didChangeText()
@@ -458,35 +520,6 @@ final class EditorTextView: NSTextView {
         }
     }
 
-    private func unindentSelectedLines() {
-        let store = SettingsStore.shared
-        let width = store.tabWidth
-        let ns = string as NSString
-        let sel = selectedRange()
-        let lineRange = ns.lineRange(for: sel)
-
-        var newText = ""
-        ns.substring(with: lineRange).enumerateLines { line, _ in
-            if line.hasPrefix("\t") {
-                newText += String(line.dropFirst()) + "\n"
-            } else {
-                let spaces = line.prefix { $0 == " " }
-                let toRemove = min(spaces.count, width)
-                newText += String(line.dropFirst(toRemove)) + "\n"
-            }
-        }
-        if lineRange.location + lineRange.length <= ns.length,
-           !ns.substring(with: lineRange).hasSuffix("\n") {
-            newText = String(newText.dropLast())
-        }
-
-        if shouldChangeText(in: lineRange, replacementString: newText) {
-            textStorage?.replaceCharacters(in: lineRange, with: newText)
-            didChangeText()
-            setSelectedRange(NSRange(location: lineRange.location, length: newText.utf16.count))
-        }
-    }
-
     // MARK: - Fn+Up / Fn+Down: move cursor, not just scroll
 
     override func scrollPageDown(_ sender: Any?) {
@@ -516,6 +549,12 @@ final class EditorTextView: NSTextView {
     override func keyDown(with event: NSEvent) {
         let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         let key = event.charactersIgnoringModifiers ?? ""
+
+        // Some input sources deliver Shift-Tab as an ordinary insertTab:.
+        if mods == .shift, event.keyCode == 48, isEditable, !hasMarkedText() {
+            outdentLines()
+            return
+        }
 
         // Cmd+D — duplicate line
         if mods == .command, key == "d" {
@@ -571,8 +610,7 @@ final class EditorTextView: NSTextView {
         guard charIndex < ns.length else { return false }
 
         let lineRange = ns.lineRange(for: NSRange(location: charIndex, length: 0))
-        let lineText = ns.substring(with: lineRange)
-        let cleanLine = lineText.hasSuffix("\n") ? String(lineText.dropLast()) : lineText
+        let cleanLine = ns.lineParts(lineRange).body
 
         guard let match = ListHelper.parseLine(cleanLine) else { return false }
         guard match.kind == .unchecked || match.kind == .checked else { return false }
@@ -595,8 +633,7 @@ final class EditorTextView: NSTextView {
         let ns = string as NSString
         let sel = selectedRange()
         let lineRange = ns.lineRange(for: NSRange(location: sel.location, length: 0))
-        let lineText = ns.substring(with: lineRange)
-        let cleanLine = lineText.hasSuffix("\n") ? String(lineText.dropLast()) : lineText
+        let cleanLine = ns.lineParts(lineRange).body
 
         let toggled = ListHelper.toggleCheckbox(in: cleanLine)
         guard toggled != cleanLine else { return }
@@ -616,19 +653,22 @@ final class EditorTextView: NSTextView {
         let sel = selectedRange()
         let lineRange = ns.lineRange(for: sel)
 
-        var newLines: [String] = []
-        let blockText = ns.substring(with: lineRange)
-        blockText.enumerateLines { line, _ in
-            newLines.append(ListHelper.toggleChecklist(line: line))
+        var newText = ""
+        var cursor = lineRange.location
+        var selectionLength = 0
+        while cursor < NSMaxRange(lineRange) {
+            let range = ns.lineRange(for: NSRange(location: cursor, length: 0))
+            let line = ns.lineParts(range)
+            newText += ListHelper.toggleChecklist(line: line.body)
+            selectionLength = newText.utf16.count
+            newText += line.ending
+            cursor = NSMaxRange(range)
         }
-
-        var newText = newLines.joined(separator: "\n")
-        if blockText.hasSuffix("\n") { newText += "\n" }
 
         if shouldChangeText(in: lineRange, replacementString: newText) {
             textStorage?.replaceCharacters(in: lineRange, with: newText)
             didChangeText()
-            setSelectedRange(NSRange(location: lineRange.location, length: newText.utf16.count - (blockText.hasSuffix("\n") ? 1 : 0)))
+            setSelectedRange(NSRange(location: lineRange.location, length: selectionLength))
         }
     }
 
@@ -650,21 +690,14 @@ final class EditorTextView: NSTextView {
 
     // MARK: - Duplicate line (Cmd+D)
 
-    private func duplicateLine() {
+    func duplicateLine() {
         let ns = string as NSString
         let sel = selectedRange()
         let lineRange = ns.lineRange(for: sel)
         let lineText = ns.substring(with: lineRange)
 
-        let insertAt: Int
-        let insertion: String
-        if lineText.hasSuffix("\n") {
-            insertAt = lineRange.location + lineRange.length
-            insertion = lineText
-        } else {
-            insertAt = lineRange.location + lineRange.length
-            insertion = "\n" + lineText
-        }
+        let insertAt = NSMaxRange(lineRange)
+        let insertion = lineText.last?.isNewline == true ? lineText : ns.preferredLineEnding(at: sel.location) + lineText
 
         let insertRange = NSRange(location: insertAt, length: 0)
         if shouldChangeText(in: insertRange, replacementString: insertion) {

@@ -1,9 +1,45 @@
+import Cocoa
+import Carbon.HIToolbox
 import XCTest
 @testable import ItsypadCore
 
 final class TripleTapDetectorTests: XCTestCase {
 
     private var detector = TripleTapDetector()
+
+    func testOnlyStandaloneTapsCompleteOnRelease() {
+        let left = UInt16(kVK_Option)
+        for i in 0..<3 {
+            let t = Double(i) * 0.13
+            XCTAssertNil(detector.flagsChanged(key: left, flags: .option, time: t))
+            XCTAssertEqual(detector.flagsChanged(key: left, flags: [], time: t + 0.04), i == 2 ? "left-option" : nil)
+        }
+    }
+
+    func testHyperAndOptionTypingDoNotCompleteATap() {
+        let left = UInt16(kVK_Option)
+        for i in 0..<9 {
+            let t = Double(i) * 0.12
+            XCTAssertNil(detector.flagsChanged(key: left, flags: .option, time: t))
+            if i == 2 || i == 5 {
+                XCTAssertNil(detector.flagsChanged(key: UInt16(kVK_Command), flags: [.option,.command,.control,.shift], time: t + 0.01))
+                XCTAssertNil(detector.flagsChanged(key: UInt16(kVK_Command), flags: .option, time: t + 0.02))
+            }
+            XCTAssertNil(detector.flagsChanged(key: left, flags: [], time: t + 0.05, lastKeyDown: i == 8 ? t + 0.01 : nil))
+        }
+    }
+
+    func testSharedKeyboardDownOnlyEvents() {
+        var matches: [String] = []
+        for timestamp in [0.0, 0.15, 0.3] {
+            for _ in 0..<3 {
+                if let tap = detector.flagsChanged(key: UInt16(kVK_RightOption), flags: .option, time: timestamp) {
+                    matches.append(tap)
+                }
+            }
+        }
+        XCTAssertEqual(matches, ["right-option"])
+    }
 
     /// Feeds presses at the given times (seconds) and returns the ones that completed a triple tap.
     private func presses(_ times: [TimeInterval], of modifier: String = "left-option") -> [TimeInterval] {

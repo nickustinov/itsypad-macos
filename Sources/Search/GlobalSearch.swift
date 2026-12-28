@@ -1,7 +1,7 @@
 import Foundation
 
-/// A single match within a tab's content (or a name-only match preview).
-struct GlobalSearchMatch: Equatable {
+/// A single match within an open tab's content.
+struct GlobalSearchMatch: Equatable, Sendable {
     /// Range of the match in the tab's full content, used to reveal/select it.
     let range: NSRange
     /// 1-based line number of the match.
@@ -9,48 +9,36 @@ struct GlobalSearchMatch: Equatable {
     /// Display line, possibly truncated with leading/trailing ellipses.
     let snippet: String
     /// Range of the query within `snippet` (NSString domain).
-    /// `location == NSNotFound` when there is nothing to highlight (name-only match).
     let highlightRange: NSRange
 }
 
 /// All matches for one tab.
-struct GlobalSearchTabResult: Equatable {
+struct GlobalSearchTabResult: Equatable, Sendable {
     let tabID: UUID
     let tabName: String
-    /// Whether the query matched the tab's name.
-    let nameMatched: Bool
     let matches: [GlobalSearchMatch]
 }
 
-/// Searches across all open tabs' content and names. Pure logic, no UI.
+/// Only searches open text. The picker ranks tab names alongside filenames.
 enum GlobalSearch {
     static let maxMatchesPerTab = 50
     static let snippetMaxLength = 120
     static let snippetContextBefore = 24
 
-    /// A searchable tab, decoupled from TabData for testability.
-    struct Source {
-        let id: UUID
-        let name: String
-        let content: String
-    }
-
-    static func run(query rawQuery: String, in sources: [Source]) -> [GlobalSearchTabResult] {
+    static func run(query rawQuery: String, in sources: [TabData],
+                    omittingTitleLinesFor matchedTabs: Set<UUID> = []) -> [GlobalSearchTabResult] {
         let query = rawQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !query.isEmpty else { return [] }
 
         var results: [GlobalSearchTabResult] = []
         for source in sources {
-            let nameMatched = source.name.localizedCaseInsensitiveContains(query)
-            var matches = contentMatches(query: query, content: source.content)
-            if matches.isEmpty {
-                guard nameMatched else { continue }
-                matches = [nameOnlyMatch(content: source.content)]
-            }
+            guard !Task.isCancelled else { return [] }
+            let title = matchedTabs.contains(source.id) ? source.name : nil
+            let matches = contentMatches(query: query, content: source.content, displayedTitle: title)
+            guard !matches.isEmpty else { continue }
             results.append(GlobalSearchTabResult(
                 tabID: source.id,
                 tabName: source.name,
-                nameMatched: nameMatched,
                 matches: matches
             ))
         }
@@ -59,22 +47,32 @@ enum GlobalSearch {
 
     // MARK: - Content scan
 
-    private static func contentMatches(query: String, content: String) -> [GlobalSearchMatch] {
+    private static func contentMatches(query: String, content: String, displayedTitle: String?) -> [GlobalSearchMatch] {
         let ns = content as NSString
         guard ns.length > 0 else { return [] }
 
         var matches: [GlobalSearchMatch] = []
         var searchStart = 0
+        // Scratch titles can be truncated. Only skip an exact first line, before applying
+        // the match limit, and keep offsets relative to the original document.
+        if let displayedTitle {
+            var end = 0, contentsEnd = 0
+            ns.getLineStart(nil, end: &end, contentsEnd: &contentsEnd, for: NSRange(location: 0, length: 0))
+            if ns.substring(to: contentsEnd).trimmingCharacters(in: .whitespaces) == displayedTitle {
+                searchStart = end
+            }
+        }
         // Track line number incrementally so the whole scan stays O(n + matches).
         var scannedTo = 0
         var lineAtScanned = 1
 
-        while searchStart < ns.length {
+        while searchStart < ns.length && !Task.isCancelled {
             let searchRange = NSRange(location: searchStart, length: ns.length - searchStart)
             let found = ns.range(of: query, options: [.caseInsensitive], range: searchRange)
             if found.location == NSNotFound { break }
 
             while scannedTo < found.location {
+                if scannedTo % 4096 == 0 && Task.isCancelled { return [] }
                 if ns.character(at: scannedTo) == 10 { lineAtScanned += 1 } // \n
                 scannedTo += 1
             }
@@ -138,25 +136,6 @@ enum GlobalSearch {
 
         let highlight = clampRange(NSRange(location: highlightLoc, length: matchRange.length), within: (sub as NSString).length)
         return (sub, highlight)
-    }
-
-    /// For tabs that match only by name: show a preview of the first non-empty line.
-    private static func nameOnlyMatch(content: String) -> GlobalSearchMatch {
-        let ns = content as NSString
-        var preview = ""
-        ns.enumerateSubstrings(in: NSRange(location: 0, length: ns.length), options: [.byLines]) { line, _, _, stop in
-            let trimmed = (line ?? "").trimmingCharacters(in: .whitespaces)
-            if !trimmed.isEmpty {
-                preview = trimmed.count > snippetMaxLength ? String(trimmed.prefix(snippetMaxLength)) + "…" : trimmed
-                stop.pointee = true
-            }
-        }
-        return GlobalSearchMatch(
-            range: NSRange(location: 0, length: 0),
-            lineNumber: 1,
-            snippet: preview,
-            highlightRange: NSRange(location: NSNotFound, length: 0)
-        )
     }
 
     private static func clampRange(_ range: NSRange, within length: Int) -> NSRange {
