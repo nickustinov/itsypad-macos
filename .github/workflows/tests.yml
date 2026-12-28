@@ -20,8 +20,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
-      - name: Install xcodegen
-        run: brew install xcodegen
+      # Use the same universal build on Intel and Apple silicon.
+      - name: Install XcodeGen
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 3 -o xcodegen.zip https://github.com/yonaskolb/XcodeGen/releases/download/2.46.0/xcodegen.zip
+          echo '4d9e34b62172d645eed6457cac13fc222569974098ef4ee9c3368bedf0196806  xcodegen.zip' | shasum -a 256 -c -
+          unzip -q xcodegen.zip
+          echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
       - name: Generate Xcode project
         run: xcodegen generate
       - name: Run tests
