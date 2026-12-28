@@ -2,6 +2,11 @@ name: Tests
 
 on:
   workflow_dispatch:
+    inputs:
+      apple_silicon:
+        description: Run on Apple silicon
+        type: boolean
+        default: false
   push:
     branches: [main]
   pull_request:
@@ -9,7 +14,8 @@ on:
 
 jobs:
   test:
-    runs-on: macos-15
+    # Keep pushes and PRs off the capacity-constrained arm64 pool.
+    runs-on: ${{ inputs.apple_silicon && 'macos-15' || 'macos-15-intel' }}
     steps:
       - uses: actions/checkout@v4
         with:
