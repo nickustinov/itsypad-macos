@@ -1,6 +1,6 @@
 # Itsypad
 
-[![Tests](https://github.com/nickustinov/itsypad-macos/actions/workflows/tests.yml/badge.svg)](https://github.com/nickustinov/itsypad-macos/actions/workflows/tests.yml)
+[![Tests on main](https://github.com/nickustinov/itsypad-macos/actions/workflows/tests.yml/badge.svg?branch=main&event=push)](https://github.com/nickustinov/itsypad-macos/actions/workflows/tests.yml?query=branch%3Amain+event%3Apush)
 [![Release](https://img.shields.io/github/v/release/nickustinov/itsypad-macos)](https://github.com/nickustinov/itsypad-macos/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/nickustinov/itsypad-macos/total)](https://github.com/nickustinov/itsypad-macos/releases)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
@@ -8,26 +8,26 @@
 [![macOS 14+](https://img.shields.io/badge/macOS-14%2B-brightgreen.svg)](https://www.apple.com/macos/sonoma/)
 [![Homebrew Cask](https://img.shields.io/homebrew/cask/v/itsypad)](https://formulae.brew.sh/cask/itsypad)
 
-A tiny, fast scratchpad and clipboard manager for Mac. [itsypad.app](https://itsypad.app)
+<img src="Artwork/itsypad.png" alt="" width="80" align="right" />
+
+A tiny, fast scratchpad and clipboard manager for Mac. Tap the left Option key three times to jot down a note, edit a Markdown file or find something you copied.
+
+[Download the DMG](https://github.com/nickustinov/itsypad-macos/releases/latest) · [Install with Homebrew](#install) · [What’s new in 2.0](CHANGELOG.md#200) · [itsypad.app](https://itsypad.app)
 
 [![Download on the Mac App Store](https://developer.apple.com/app-store/marketing/guidelines/images/badge-download-on-the-mac-app-store.svg)](https://apps.apple.com/app/itsypad/id6758999332)
 
-![Itsypad screenshot](itsypad-screenshot-v2.png)
-
-❤️ If you enjoy Itsypad, grab the [App Store version](https://apps.apple.com/app/itsypad/id6758999332) to support development and get automatic updates. You can also download the DMG from [GitHub releases](https://github.com/nickustinov/itsypad-macos/releases) or install via Homebrew.
+![Itsypad 2.0 showing a README in Split view with Markdown source and a live preview side by side](itsypad-screenshot-v2.png)
 
 ## Features
 
-- **Text editor** — syntax highlighting, multi-tab, split view, find and replace, clickable links, lists and checklists
-- **Clipboard manager** — 1,000-item history, searchable, keyboard navigable, grid or panels layout, iCloud sync (text entries)
-- **Global hotkeys** — tap left ⌥ three times to show/hide, or define your own hotkey
-- **Lightweight** — nearly zero CPU and memory usage
-- **No AI, no telemetry** — your data stays on your machine
-- **Menu bar icon** — show or hide in menu bar
-- **Dock icon** — show or hide in Dock, as you prefer
-- **Open at login** — optional auto-start
-- **iCloud sync** — sync scratch tabs and clipboard history (text only) across Macs via iCloud
-- **12 languages** — English, Spanish, French, German, Russian, Japanese, Simplified Chinese, Traditional Chinese, Korean, Portuguese (Brazil), Italian, Polish
+- **[Markdown](#markdown)** – edit formatted text, tables and checklists directly in Document, switch to Source or see both in Split.
+- **[Search](#navigation-and-focus)** – press ⌘P to find tabs, files and text. Type `#` to jump to a heading or `:42` to go to line 42.
+- **[Editor](#editor)** – keep scratch notes and files in tabs, split the window and press ⇧⌘R for Focus mode.
+- **[Editing tools](#editing-several-places)** – preview changes across multiple matches, add a prefix to selected lines or format JSON.
+- **[Clipboard](#clipboard-manager)** – search up to 1,000 clips, pin text and images, and exclude apps from capture.
+- **Startup and shortcuts** – choose a global shortcut and where to show the app in Settings → General. Enable Open at login to start Itsypad automatically. Start hidden at login is on by default.
+- **Privacy and sync** – no AI or telemetry. Optional iCloud sync shares scratch tabs and clipboard text across your devices. Pins stay on this Mac.
+- **12 languages** – English, Spanish, French, German, Russian, Japanese, Simplified Chinese, Traditional Chinese, Korean, Portuguese (Brazil), Italian, Polish
 
 ## Editor
 - **Multi-tab and split view** — work on multiple files/notes at once, drag to reorder, pin tabs to keep them visible (tab bar by [Bonsplit](https://github.com/almonk/bonsplit))
@@ -113,6 +113,9 @@ Move lines up or down with **⌥⌘↑** / **⌥⌘↓**. Wrapped list lines ali
 | URLs `https://...` | 🔵 Blue underlined (`linkColor`) |
 
 ## Clipboard manager
+
+![Itsypad clipboard history with pinned commands, search and an image filter](Artwork/clipboard.png)
+
 - **Pins** – hover over a clip and click the pin. Use the pin button next to Search to show only pinned text and images. Each pin is a separate local copy on this Mac. Clear history, automatic expiry, the history limit and synced deletions leave it in place. Click the filled pin and confirm to remove the saved copy. The original may still be in history.
 - **Capture limits** – in Settings → Clipboard, choose a size limit per new clip or exclude apps. The limit uses UTF-8 bytes for text and PNG size for images. When a copy has no source identifier, Itsypad checks the frontmost app at capture time. Switching apps quickly can affect that check.
 - **Text and images** — stores up to 1,000 clipboard entries
@@ -160,6 +163,7 @@ Or download the latest DMG from [GitHub releases](https://github.com/nickustinov
 | ⇧⌃Tab | Previous tab |
 | ⌘P | Search tabs, files and text, or jump to a heading or line |
 | ⇧⌘F | Search text across open tabs |
+| ⇧⌘P | Toggle Markdown Split view |
 | ⇧⌘R | Toggle Focus mode |
 | ⌘F | Find |
 | ⌥⌘F | Find and replace |
