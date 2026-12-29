@@ -21,7 +21,11 @@ body { margin: 0; font: 370 var(--size)/1.58 -apple-system, system-ui, sans-seri
 /* Allow six points below the fixed controls, including when they wrap. */
 body:has(aside:not([hidden])) main { padding-top: 44px }
 body:has(aside:not([hidden])) section { scroll-margin-top: 44px }
-section[data-kind=list][contenteditable], main[contenteditable] { outline: none; caret-color: var(--accent) }
+/* Plaintext selection hosts must collapse the HTML newlines between blocks.
+   The actual editing field preserves its own spaces and line breaks. */
+section[data-kind=list][contenteditable], main[contenteditable] {
+    outline: none; caret-color: var(--accent); white-space: normal;
+}
 li > p { position: relative }
 main { margin: auto; max-width: var(--width); padding: 2em 0 25vh; overflow-wrap: anywhere }
 section { margin-bottom: .95em; scroll-margin-top: 1.4em }
@@ -49,18 +53,18 @@ blockquote { border-left: 3px solid var(--accent); margin: 1.25em 0; padding: .1
 blockquote > :first-child { margin-top: 0 }
 blockquote > :last-child { margin-bottom: 0 }
 ul, ol { padding-left: 1.48em }
-li { padding-left: .1em; margin: .22em 0; min-height: 1lh }
 /* Keep row text above WebKit's selection background across list items. */
 li > span[data-start], li > p > span[data-start] { position: relative; display: block; min-height: 1lh }
-li::marker { color: var(--muted) }
-/* WebKit paints selected native markers above, below or outside the
-   highlight depending on which end of the range the row occupies. */
-ol > li { position: relative; list-style: none }
-ol > li:not(:has(> input, > p:first-child > input))::before {
-    content: counter(list-item) "."; position: absolute; inset-inline-end: calc(100% + .26em);
+/* Older WebKit can put a native marker on its own line when the first
+   paragraph becomes editable, moving the next row under the pointer. */
+li { position: relative; list-style: none; padding-left: .1em; margin: .22em 0; min-height: 1lh }
+li:not(:has(> input, > p:first-child > input))::before {
+    content: "•"; position: absolute; inset-inline-end: calc(100% + .55em);
     color: var(--muted); pointer-events: none; user-select: none;
 }
-li:has(> input), li:has(> p:first-child > input) { list-style: none }
+ol > li:not(:has(> input, > p:first-child > input))::before {
+    content: counter(list-item) "."; inset-inline-end: calc(100% + .26em);
+}
 input[type=checkbox] {
     -webkit-user-select: none; user-select: none;
     appearance: none; position: absolute; width: 1.05em; height: 1.05em;

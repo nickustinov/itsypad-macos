@@ -1,6 +1,6 @@
 # Itsypad for Mac 2.0 release checks
 
-**28 December 2026 — internal testing only.** Hold the public release of 2.0.0 (200001) and keep features frozen while testing the distribution packages.
+**29 December 2026 – internal testing only.** Hold the public release of 2.0.0 (200002) and keep features frozen while testing the distribution packages.
 
 ## When to ship
 
@@ -11,6 +11,10 @@
 - [ ] Verify a packaged upgrade with disposable 1.x profiles, including sandbox bookmarks, settings and real sync between two test devices. Check the oldest supported macOS (14) and a current Mac.
 - [ ] Smoke-test both distribution builds. Check install, launch at login, start hidden, signing, entitlements and the direct build's updater.
 - [ ] Use the same candidate for several days of normal work. Document any remaining cosmetic issues and decide explicitly whether to defer them.
+
+## Markdown checks for build 200002
+
+On macOS 15, drag across a list while editing its middle item. Check that the rows stay in place and only the selected items change when switching list styles. Use Shift-Up and Shift-Down from an empty paragraph. With no active editor, use Select All, type a replacement and undo it.
 
 ## Stabilization checks on 28 December
 

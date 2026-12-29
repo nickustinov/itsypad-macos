@@ -2538,13 +2538,20 @@
             const s = getSelection();
             if (!s.isCollapsed && main.contains(s.anchorNode) && main.contains(s.focusNode)) {
                 selectDocument(s.anchorNode, s.anchorOffset, s.focusNode, s.focusOffset);
-            } else if (!s.isCollapsed && s.containsNode(main, false)) {
+            } else if (!s.isCollapsed && s.getRangeAt(0).intersectsNode(main)) {
+                // Some WebKit versions start Select All at the first text
+                // node and end in the toolbar. Clip only the outside endpoint
+                // so a partial selection keeps its original start and direction.
+                const range = s.getRangeAt(0);
                 const first = main.querySelector("section[data-start]");
                 const last = main.querySelector("section[data-start]:last-child");
                 if (first && last) {
                     const a = first.querySelector("[data-start]") || first.firstElementChild;
                     const b = [...last.querySelectorAll("[data-start]")].at(-1) || last.firstElementChild;
-                    selectDocument(a, 0, b, b.childNodes.length);
+                    const start = main.contains(range.startContainer) ? [range.startContainer, range.startOffset] : [a, 0];
+                    const end = main.contains(range.endContainer) ? [range.endContainer, range.endOffset] : [b, b.childNodes.length];
+                    if (s.anchorNode === range.endContainer) selectDocument(...end, ...start);
+                    else selectDocument(...start, ...end);
                 }
             }
         }

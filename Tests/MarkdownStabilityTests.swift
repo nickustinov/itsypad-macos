@@ -89,6 +89,43 @@ extension MarkdownWebViewTests {
         }
     }
 
+    func testStabilityDragHostKeepsRowsInPlace() async throws {
+        let note = "Intro\n\n- One\n- Two\n- Three\n\nAfter"
+        try await withDocument(note) { web, text, _ in
+            // Older WebKit preserves whitespace on plaintext editing hosts.
+            // A mouse-down must not turn HTML separators into extra lines.
+            let positions = "Array.from(document.querySelectorAll('li, p'), el => el.getBoundingClientRect().top)"
+            let before = try await js(web, """
+                const defaults = document.createElement('style');
+                defaults.textContent = ':where(main[contenteditable],section[contenteditable]) { white-space: pre-wrap }';
+                document.head.append(defaults);
+                \(positions)
+                """)
+            try await click(web, "li:nth-child(2) > span")
+            let target = try await point(web, "li:last-child > span")
+            try await expectEvent(web, "mousedown")
+            try mouse(web, .leftMouseDown, at: target)
+            try await settle(web, "mouse-down")
+            let during = try await js(web, positions)
+            try mouse(web, .leftMouseUp, at: target)
+            XCTAssertEqual(try XCTUnwrap(during as? [Double]), try XCTUnwrap(before as? [Double]))
+            XCTAssertEqual(text.string, note)
+        }
+    }
+
+    func testStabilityIdleSelectionStopsAtDocumentEdge() async throws {
+        try await withDocument("One\n\nTwo") { web, text, _ in
+            web.window?.makeFirstResponder(web)
+            // A page selection can start in a text node and end in the toolbar.
+            _ = try await js(web, """
+                getSelection().setBaseAndExtent(document.querySelector('p').firstChild, 1,
+                    document.querySelector('aside b').firstChild, 1)
+                """)
+            try await press(web, "x")
+            XCTAssertEqual(text.string, "Ox")
+        }
+    }
+
     func testStabilityIdleSelectAllWithSingleBlockOrList() async throws {
         for source in ["One", "- One\n- Two", "# Heading\n\nTwo"] {
             try await withDocument(source) { web, text, _ in
