@@ -2470,6 +2470,20 @@ extension MarkdownWebViewTests {
         }
     }
 
+    private func selectionEndParagraph(_ web: WKWebView) async throws -> String? {
+        // Section.innerText can include the HTML newline after </p> on macOS 15.
+        // Check the paragraph at the moving end of a nonempty selection.
+        try await js(web, """
+            (() => {
+                const s = getSelection();
+                if (s.isCollapsed) return null;
+                const node = s.focusNode;
+                const element = node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement;
+                return element.closest('p')?.textContent;
+            })()
+            """) as? String
+    }
+
     func testNativeShiftFromEmptyParagraphAndBack() async throws {
         for key in ["Up", "Down"] {
             let note = "First\n\nLast"
@@ -2477,8 +2491,8 @@ extension MarkdownWebViewTests {
                 try await click(web, "p", x: 0.99)
                 try await press(web, "Enter")
                 try await press(web, key, .shift)
-                let end = try await js(web, "getSelection().focusNode?.parentElement?.closest('section')?.innerText")
-                XCTAssertEqual(end as? String, key == "Up" ? "First" : "Last")
+                let end = try await selectionEndParagraph(web)
+                XCTAssertEqual(end, key == "Up" ? "First" : "Last")
                 XCTAssertEqual(text.string, note)
                 try await press(web, key == "Up" ? "Down" : "Up", .shift)
                 try await active(web, "")
@@ -2541,8 +2555,8 @@ extension MarkdownWebViewTests {
                 XCTAssertEqual(text.string, key == "Up" ? "b\r\n\r\nLast" : "First\r\n\r\nb\r\n\r\nLast")
                 try historyKey(web)
                 XCTAssertEqual(text.string, note)
-                let end = try await js(web, "getSelection().focusNode?.parentElement?.closest('section')?.innerText")
-                XCTAssertEqual(end as? String, key == "Up" ? "First" : "Last")
+                let end = try await selectionEndParagraph(web)
+                XCTAssertEqual(end, key == "Up" ? "First" : "Last")
                 try await press(web, key == "Up" ? "Down" : "Up", .shift)
                 try await press(web, "x")
                 XCTAssertEqual(text.string, "First\r\n\r\nx\r\n\r\nLast")
