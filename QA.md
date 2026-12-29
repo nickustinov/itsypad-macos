@@ -1,8 +1,14 @@
 # Itsypad for Mac 2.0 release checks
 
-**29 December 2026 – internal testing only.** Hold the public release of 2.0.0 (200002) and keep features frozen while testing the distribution packages.
+**29 December 2026.** The [2.0.0 DMG](https://github.com/nickustinov/itsypad-macos/releases/tag/v2.0.0) is live. Mac App Store build 200002 was submitted for review. The unchecked items below still need manual verification.
 
-## When to ship
+## Distribution checks for build 200002
+
+- All 687 tests passed locally. The [Intel Mac CI run](https://github.com/nickustinov/itsypad-macos/actions/runs/52509975406) passed on the tagged commit.
+- Apple notarized the disk image. Gatekeeper accepted both the stapled DMG and the app inside. The public download matched the signed file byte for byte.
+- The [live Sparkle feed](https://itsypad.app/appcast.xml) matched the published feed. The update signature verified against the installed app's public key. An end-to-end update from 1.x still needs testing.
+
+## Release checklist
 
 - [ ] No known loss or corruption of notes, crashes, hangs, or editing failures that require reopening the tab. Any such failure blocks release. Record the steps, add a regression test, fix it, and restart both exploratory passes.
 - [x] All SwiftPM and app-hosted tests pass on the same source. Investigate intermittent failures, including those that pass on retry.
